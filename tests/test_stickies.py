@@ -3,8 +3,9 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
-from bot.cogs.stickies import normalize_content, should_repost
+from bot.cogs.stickies import is_sticky_activity, normalize_content, should_repost
 from bot.db import Database
 
 
@@ -17,6 +18,28 @@ class StickyThresholdTests(unittest.TestCase):
     def test_zero_disables_a_threshold(self) -> None:
         self.assertFalse(should_repost(999, 14, 0, 15))
         self.assertTrue(should_repost(1, 15, 0, 15))
+
+
+class StickyActivityTests(unittest.TestCase):
+    @staticmethod
+    def message(
+        author_id: int, *, guild: object | None = object(), webhook_id: int | None = None
+    ) -> SimpleNamespace:
+        return SimpleNamespace(
+            guild=guild,
+            webhook_id=webhook_id,
+            author=SimpleNamespace(id=author_id),
+        )
+
+    def test_other_bot_messages_count_as_activity(self) -> None:
+        self.assertTrue(is_sticky_activity(self.message(2), bot_user_id=1))
+
+    def test_own_messages_are_ignored_to_prevent_repost_loops(self) -> None:
+        self.assertFalse(is_sticky_activity(self.message(1), bot_user_id=1))
+
+    def test_dm_and_webhook_messages_are_ignored(self) -> None:
+        self.assertFalse(is_sticky_activity(self.message(2, guild=None), bot_user_id=1))
+        self.assertFalse(is_sticky_activity(self.message(2, webhook_id=99), bot_user_id=1))
 
 
 class NormalizeContentTests(unittest.TestCase):

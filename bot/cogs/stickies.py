@@ -34,6 +34,20 @@ def should_repost(
     return by_count or by_time
 
 
+def is_sticky_activity(message: discord.Message, bot_user_id: int | None) -> bool:
+    """Return whether a message should count toward a sticky repost.
+
+    Other bots are valid channel activity. Only this bot's own posts are
+    excluded, which prevents a sticky repost from recursively triggering
+    another repost.
+    """
+    return (
+        message.guild is not None
+        and message.webhook_id is None
+        and message.author.id != bot_user_id
+    )
+
+
 def _valid_image_url(value: str) -> bool:
     parsed = urlparse(value)
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
@@ -114,7 +128,8 @@ class Stickies(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        if message.guild is None or message.author.bot or message.webhook_id is not None:
+        bot_user_id = self.bot.user.id if self.bot.user is not None else None
+        if not is_sticky_activity(message, bot_user_id):
             return
         if message.channel.id not in self._sticky_channels:
             return
