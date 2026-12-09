@@ -58,6 +58,7 @@ ROSTER_LIMIT = 3200  # a message holds 4000 characters of text in total
 FALLBACK_EMOJI = {
     "trophy": "🏆", "required": "🎯", "members": "👥", "president": "👑",
     "vice": "⏫", "senior": "🔼", "megapig": "🐷",
+    "join": "➡️", "leave": "⬅️", "promoted": "⬆️", "demoted": "⬇️",
 }
 
 

@@ -29,13 +29,10 @@ from ..clubs import (
 from .club_overview import (
     ACCENT,
     REFRESH_MINUTES,
-    ROLE_EMOJI,
     Icons,
     _badge_url,
     _club_url,
-    _line,
     _safe,
-    _spots,
     _stat,
 )
 
@@ -45,15 +42,23 @@ KV_KEY = "club_logs"  # {"guild_id": int, "channels": {club tag: channel id}}
 JOINED, LEFT = 0x57F287, 0xED4245
 TYPE_EMOJI = {"open": "🔓", "inviteOnly": "✉️", "closed": "🔒"}
 CHUNK = 3000  # text per message; Discord allows 4000 in total
+DOT = " · "
 
 
 def _bold_club(tag: str, names: dict[str, str]) -> str:
     return f"**{discord.utils.escape_markdown(names.get(tag, '#' + tag))}**"
 
 
-def _player_link(tag: str) -> str:
-    bare = tag.lstrip("#")
-    return f"[#{bare}](https://brawltools.net/player/{bare})"
+def _player(e: ClubEvent) -> str:
+    """Bold name linking to their BrawlTools profile."""
+    # Brackets in a name would end the link early; full-width ones look the same.
+    name = _safe(e.name.replace("[", "［").replace("]", "］"))
+    return f"**[{name}](https://brawltools.net/player/{e.player.lstrip('#')})**"
+
+
+def _details(*parts: str) -> str:
+    parts = tuple(filter(None, parts))
+    return f"-# {DOT.join(parts)}" if parts else ""
 
 
 def _duration(seconds: float) -> str:
@@ -65,10 +70,10 @@ def _duration(seconds: float) -> str:
     return f"{int(seconds // 86400)} days"
 
 
-def event_line(
+def event_lines(
     e: ClubEvent, at: float, names: dict[str, str], ranked: dict[str, int | None], icons: Icons
-) -> str:
-    who = f"**{_safe(e.name)}**"
+) -> list[str]:
+    """A main line, plus small grey details under it when there are any."""
     trophies = _stat(icons["trophy"], f"{e.trophies:,}")
     if e.kind == "join":
         if e.other_club == e.club:
@@ -77,50 +82,58 @@ def event_line(
             what = f"joined from {_bold_club(e.other_club, names)}"
         else:
             what = "joined"
-        return _line(f"📥 {who} {what}", trophies, icons.rank(ranked.get(e.player)), _player_link(e.player))
+        return [f"{icons['join']} {_player(e)} {what}", _details(trophies, icons.rank(ranked.get(e.player)))]
     if e.kind == "leave":
-        what = "left"
-        if e.other_club:
-            what += f" for {_bold_club(e.other_club, names)}"
-        if e.joined_at:
-            what += f" after {_duration(at - e.joined_at)}"
-        role = icons[ROLE_EMOJI[e.old]] if e.old in ROLE_EMOJI else ""
-        return _line(f"📤 {who} {what}", trophies, role, _player_link(e.player))
+        what = f"left for {_bold_club(e.other_club, names)}" if e.other_club else "left"
+        return [
+            f"{icons['leave']} {_player(e)} {what}",
+            _details(
+                trophies,
+                ROLE_LABELS.get(e.old, "") if e.old != "member" else "",
+                f"{_duration(at - e.joined_at)} in the club" if e.joined_at else "",
+            ),
+        ]
     if e.kind == "role":
         up = ROLE_ORDER.get(e.new, 0) > ROLE_ORDER.get(e.old, 0)
-        icon = f"{icons[ROLE_EMOJI[e.new]]} " if e.new in ROLE_EMOJI else ""
-        label = ROLE_LABELS.get(e.new, e.new)
-        return f"{'⬆️' if up else '⬇️'} {who} {'promoted' if up else 'demoted'} to {icon}{label}"
+        verb = "promoted" if up else "demoted"
+        return [f"{icons[verb]} {_player(e)} {verb} to **{ROLE_LABELS.get(e.new, e.new)}**"]
     if e.kind == "name":
         esc = discord.utils.escape_markdown
-        return f"✏️ Club renamed from **{esc(e.old)}** to **{esc(e.new)}**"
+        return [f"✏️ Club renamed from {esc(e.old)} to **{esc(e.new)}**"]
     if e.kind == "type":
-        return (
-            f"{TYPE_EMOJI.get(e.new, '🚪')} Club is now **{TYPE_LABELS.get(e.new, e.new)}**, "
-            f"was {TYPE_LABELS.get(e.old, e.old)}"
-        )
+        return [
+            f"{TYPE_EMOJI.get(e.new, '🚪')} Club changed from {TYPE_LABELS.get(e.old, e.old)} "
+            f"to **{TYPE_LABELS.get(e.new, e.new)}**"
+        ]
     if e.kind == "required":
         verb = "raised" if e.new > e.old else "lowered"
-        return _stat(
-            icons["required"], f"Requirement {verb} to **{short_number(e.new)}**, was {short_number(e.old)}"
-        )
+        return [
+            f"{icons['required']} Requirement {verb} from {short_number(e.old)} "
+            f"to **{short_number(e.new)}**"
+        ]
     if e.kind == "description":
         if not e.new:
-            return "📝 Description removed"
-        return f"📝 New description\n> {discord.utils.escape_markdown(e.new)[:400]}"
-    return ""
+            return ["📝 Description removed"]
+        return ["📝 New description", f"> {discord.utils.escape_markdown(e.new)[:400]}"]
+    return []
 
 
-def _chunks(lines: list[str]) -> list[str]:
+def _chunks(blocks: list[str]) -> list[str]:
     chunks: list[list[str]] = [[]]
     used = 0
-    for line in lines:
-        if chunks[-1] and used + len(line) + 1 > CHUNK:
+    for block in blocks:
+        if chunks[-1] and used + len(block) + 1 > CHUNK:
             chunks.append([])
             used = 0
-        chunks[-1].append(line)
-        used += len(line) + 1
+        chunks[-1].append(block)
+        used += len(block) + 1
     return ["\n".join(c) for c in chunks if c]
+
+
+def _members(club: ClubSummary) -> str:
+    spots = club.open_spots
+    room = "full" if not spots else f"{spots} spot{'s' if spots > 1 else ''} open"
+    return f"-# {club.count}/{CLUB_SIZE} members, {room}"
 
 
 class LogView(discord.ui.LayoutView):
@@ -143,22 +156,26 @@ def log_views(
     icons: Icons,
 ) -> list[LogView]:
     """The messages for one club's changes; long batches are split."""
-    lines = [l for e in change.events if (l := event_line(e, change.at, names, ranked, icons))]
-    if not lines:
+    blocks = [
+        "\n".join(filter(None, lines))
+        for e in change.events
+        if (lines := event_lines(e, change.at, names, ranked, icons))
+    ]
+    if not blocks:
         return []
     name = discord.utils.escape_markdown(club.name if club else names.get(change.tag, "#" + change.tag))
     header = f"### [{name}]({_club_url(change.tag)})"
     if club:
-        header += "\n" + _stat(icons["members"], f"**{club.count}/{CLUB_SIZE}** {_spots(club)}")
+        header += "\n" + _members(club)
     footer = ""
     if change.at - change.since > 3 * REFRESH_MINUTES * 60:
         # The bot or the API was down, so these can't be pinned to the minute.
-        footer = f"-# Happened between <t:{int(change.since)}:f> and <t:{int(change.at)}:f>"
+        footer = f"-# Sometime in the last {_duration(change.at - change.since)}"
     kinds = {e.kind for e in change.events}
     accent = JOINED if kinds == {"join"} else LEFT if kinds == {"leave"} else ACCENT
     badge = _badge_url(club) if club else None
     return [
-        LogView(list(filter(None, [header, body, footer])), accent, badge) for body in _chunks(lines)
+        LogView(list(filter(None, [header, body, footer])), accent, badge) for body in _chunks(blocks)
     ]
 
 

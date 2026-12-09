@@ -161,8 +161,10 @@ class ViewTests(unittest.TestCase):
             self.assertLessEqual(view.total_children_count, 40)
         text = json.dumps([v.to_components() for v in views], ensure_ascii=False)
         self.assertIn("joined from **TPCD²**", text)
-        self.assertIn("left for **TPCD²** after 10 days", text)
-        self.assertIn("Happened between", text)  # a 10 day gap between checks
+        self.assertIn("left for **TPCD²**", text)
+        self.assertIn("10 days in the club", text)
+        self.assertIn("Sometime in the last 10 days", text)  # a gap between checks
+        self.assertIn("(https://brawltools.net/player/J0)", text)
 
     def test_colour_follows_what_happened(self) -> None:
         def accent(*kinds: str) -> int:
