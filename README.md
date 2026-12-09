@@ -12,7 +12,9 @@ Custom bot for the TPCD (Teamer Pest Control Department) Discord server.
 
 **Sticky messages.** Persistent per-channel text or embed notices stay at the bottom of active chats, with adjustable message/time repost thresholds. Settings survive restarts, and mentions are rendered without repeatedly pinging users.
 
-**Club overview.** One live message showing all seven TPCD clubs: trophies, entry requirement, open spots, who's online, staff, ranked range and Mega Pig wins, plus a menu to open any club's full roster. Edits itself every 30 minutes.
+**Club overview.** One live message showing all seven TPCD clubs: trophies, entry requirement, open spots, who's online, staff, ranked range and Mega Pig wins, plus a menu to open any club's full roster. Edits itself every 10 minutes (30 without an API key).
+
+**Club logs.** Posts who joined, left, got promoted or demoted, and when a club changes its requirement, type, name or description. Moves between TPCD clubs are linked ("joined from TPCD²"), leavers show how long they stayed, and every message shows the new member count. All clubs can share one channel or each get their own.
 
 ## Setup
 
@@ -95,8 +97,11 @@ All gated to Captain / 1st Commander / Manager (or anyone with Manage Server), r
 | Command | What it does |
 |---|---|
 | `/club overview [channel]` | Staff: post the live club overview. Running it again moves it; deleting the message stops it |
+| `/clublogs set <channel> [club]` | Staff: post club changes in a channel. Leave out the club to set all of them |
+| `/clublogs stop [club]` | Staff: stop logging one club, or all of them |
+| `/clublogs show` | Staff: where each club's changes go |
 
-Club data comes from the [BrawlTools API](https://brawltools.net/docs). No key needed, but a free one in `BRAWLTOOLS_API_KEY` refreshes members' ranked tiers every few hours instead of every day or two. Game icons in `bot/data/assets/emojis` belong to Supercell and are used under its [Fan Content Policy](https://supercell.com/en/fan-content-policy/); this project is not affiliated with Supercell.
+Club data comes from the [BrawlTools API](https://brawltools.net/docs). It works without a key (clubs checked every 30 minutes), but a free one in `BRAWLTOOLS_API_KEY` checks every 10 minutes and keeps ranked tiers fresher. Game icons in `bot/data/assets/emojis` belong to Supercell and are used under its [Fan Content Policy](https://supercell.com/en/fan-content-policy/); this project is not affiliated with Supercell.
 
 ### Sticky commands
 

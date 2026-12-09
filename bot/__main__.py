@@ -30,6 +30,7 @@ COGS = [
     "bot.cogs.club_sync",
     "bot.cogs.stickies",
     "bot.cogs.club_overview",
+    "bot.cogs.club_logs",
 ]
 
 

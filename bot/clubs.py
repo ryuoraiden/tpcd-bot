@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping
 
 # The seven TPCD clubs, in the order they are shown.
@@ -22,6 +22,12 @@ CLUB_SIZE = 30
 # The API's `ranked` is 1..22: three divisions per tier, then Pro on its own.
 TIERS = ("bronze", "silver", "gold", "diamond", "mythic", "legendary", "masters", "pro")
 TYPE_LABELS = {"open": "Open", "inviteOnly": "Invite only", "closed": "Closed"}
+ROLE_LABELS = {
+    "member": "Member", "senior": "Senior", "vicePresident": "Vice President", "president": "President",
+}
+ROLE_ORDER = {"member": 0, "senior": 1, "vicePresident": 2, "president": 3}
+# A join counts as a move from another TPCD club if they left it this recently.
+MOVE_WINDOW = 7 * 86400
 
 
 def ranked_tier(ranked: int | None) -> tuple[str, str] | None:
@@ -33,9 +39,13 @@ def ranked_tier(ranked: int | None) -> tuple[str, str] | None:
     return name, "" if name == "pro" else ("I", "II", "III")[division]
 
 
-def clean_name(name: str) -> str:
+def clean_text(text: str) -> str:
     """Drop Supercell colour tags (<c6>..</c>) and line breaks."""
-    return " ".join(re.sub(r"</?c\w*>", "", name or "").split()) or "?"
+    return " ".join(re.sub(r"</?c\w*>", "", text or "").split())
+
+
+def clean_name(name: str) -> str:
+    return clean_text(name) or "?"
 
 
 def short_number(n: int) -> str:
@@ -83,7 +93,7 @@ def summarize(tag: str, data: Mapping[str, Any], ranked: Mapping[str, int | None
     return ClubSummary(
         tag=tag,
         name=clean_name(data["name"]),
-        description=clean_name(data.get("description") or ""),
+        description=clean_text(data.get("description") or ""),
         type=data.get("type") or "",
         badge_id=data.get("badgeId"),
         trophies=data.get("trophies") or 0,
@@ -133,3 +143,97 @@ def ranked_budget(
     spare = max(0, remaining - clubs * cycles - margin)
     new = min(missing, spare)
     return new + min(stale, (spare - new) // cycles)
+
+
+@dataclass(frozen=True)
+class ClubEvent:
+    """One change between two checks of a club.
+
+    kind is join, leave, role (old/new hold roles), name, type, required or
+    description (old/new hold the club setting).
+    """
+
+    club: str
+    kind: str
+    player: str = ""
+    name: str = ""
+    trophies: int = 0
+    old: Any = None
+    new: Any = None
+    # join: the TPCD club they came from (this same club means a rejoin);
+    # leave: the TPCD club they went to.
+    other_club: str = ""
+    joined_at: float | None = None  # leave: when we saw them join, if we did
+
+
+@dataclass(frozen=True)
+class ClubChanges:
+    tag: str
+    events: list[ClubEvent]
+    since: float  # the previous successful check
+    at: float
+
+
+def diff_club(tag: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> list[ClubEvent]:
+    """Everything that changed in a club between two API responses."""
+    before = {m["tag"]: m for m in old.get("members") or []}
+    after = {m["tag"]: m for m in new.get("members") or []}
+
+    def member(kind: str, m: Mapping[str, Any], **kw: Any) -> ClubEvent:
+        return ClubEvent(tag, kind, m["tag"], clean_name(m.get("name", "")), m.get("trophies") or 0, **kw)
+
+    def by_trophies(tags: Iterable[str], source: Mapping[str, Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        return sorted((source[t] for t in tags), key=lambda m: m.get("trophies") or 0, reverse=True)
+
+    events = [member("join", m, new=m.get("role")) for m in by_trophies(after.keys() - before.keys(), after)]
+    events += [member("leave", m, old=m.get("role")) for m in by_trophies(before.keys() - after.keys(), before)]
+    events += [
+        member("role", m, old=before[t].get("role"), new=m.get("role"))
+        for t, m in after.items()
+        if t in before and before[t].get("role") != m.get("role")
+    ]
+    for key, kind, norm in (
+        ("name", "name", clean_name),
+        ("type", "type", str),
+        ("requiredTrophies", "required", int),
+        ("description", "description", clean_text),
+    ):
+        was, now = old.get(key), new.get(key)
+        if was is None or now is None:
+            continue  # missing from one response, not a real change
+        if norm(was) != norm(now):
+            events.append(ClubEvent(tag, kind, old=norm(was), new=norm(now)))
+    return events
+
+
+def link_moves(
+    events: list[ClubEvent],
+    prior_leaves: Mapping[str, tuple[str, float]],
+    prior_joins: Mapping[str, tuple[str, float]],
+    now: float,
+) -> list[ClubEvent]:
+    """Note where movers came from or went to, and how long leavers stayed.
+
+    prior_leaves and prior_joins map a player tag to the club and time of that
+    player's latest recorded leave or join, from before this check.
+    """
+    joined = {e.player: e.club for e in events if e.kind == "join"}
+    left = {e.player: e.club for e in events if e.kind == "leave"}
+    out = []
+    for e in events:
+        if e.kind == "join":
+            source = left.get(e.player, "")
+            if not source and e.player in prior_leaves:
+                club, at = prior_leaves[e.player]
+                if club == e.club or now - at < MOVE_WINDOW:
+                    source = club
+            e = replace(e, other_club=source)
+        elif e.kind == "leave":
+            since = prior_joins.get(e.player)
+            e = replace(
+                e,
+                other_club=joined.get(e.player, ""),
+                joined_at=since[1] if since and since[0] == e.club else None,
+            )
+        out.append(e)
+    return out

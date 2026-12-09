@@ -140,6 +140,16 @@ CREATE TABLE IF NOT EXISTS player_ranked (
     ranked     INTEGER,
     fetched_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS club_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    club_tag    TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    player_tag  TEXT NOT NULL DEFAULT '',
+    data_json   TEXT NOT NULL,
+    at          REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_club_events_player
+    ON club_events(player_tag, kind, at);
 """
 
 # Applied on connect for tables that predate a column. Each is tried once;
@@ -237,6 +247,27 @@ class Database:
     async def player_ranked(self) -> dict[str, tuple[int | None, float]]:
         async with self.conn.execute("SELECT * FROM player_ranked") as cur:
             return {row["tag"]: (row["ranked"], row["fetched_at"]) for row in await cur.fetchall()}
+
+    async def add_club_events(self, events: list[dict[str, Any]], at: float) -> None:
+        """Each event is a dict with at least club, kind and player."""
+        await self.conn.executemany(
+            "INSERT INTO club_events (club_tag, kind, player_tag, data_json, at) VALUES (?, ?, ?, ?, ?)",
+            [(e["club"], e["kind"], e["player"], json.dumps(e, ensure_ascii=False), at) for e in events],
+        )
+        await self.conn.commit()
+
+    async def latest_club_events(self, kind: str, players: list[str]) -> dict[str, tuple[str, float]]:
+        """{player tag: (club tag, time)} of each player's latest event of this kind."""
+        if not players:
+            return {}
+        marks = ",".join("?" * len(players))
+        # SQLite fills the bare club_tag from the row that has the MAX(at).
+        async with self.conn.execute(
+            f"SELECT player_tag, club_tag, MAX(at) AS at FROM club_events "
+            f"WHERE kind = ? AND player_tag IN ({marks}) GROUP BY player_tag",
+            (kind, *players),
+        ) as cur:
+            return {row["player_tag"]: (row["club_tag"], row["at"]) for row in await cur.fetchall()}
 
     # -- sticky messages ------------------------------------------------
 

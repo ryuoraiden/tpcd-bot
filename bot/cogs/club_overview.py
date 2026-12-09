@@ -1,13 +1,18 @@
 """Live overview of the TPCD clubs (replaces BrawlTools' /club-overview).
 
-Every 30 minutes the bot pulls all clubs, saves a snapshot and edits the one
+Every few minutes the bot pulls all clubs, saves a snapshot and edits the one
 overview message in place. If the API is down the last snapshot stays up and
 the "Updated" time simply gets older. Ranked tiers live on player profiles,
 one request each, so those refresh in the background within the daily quota.
+
+Each check is also compared with the previous one. The differences (joins,
+leaves, promotions, setting changes) are stored in club_events and sent out
+as a `club_changes` event, which the club logs cog posts.
 """
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import time
@@ -23,8 +28,11 @@ from ..clubs import (
     CLUB_SIZE,
     CLUB_TAGS,
     TYPE_LABELS,
+    ClubChanges,
     ClubSummary,
     clean_name,
+    diff_club,
+    link_moves,
     ranked_budget,
     ranked_distribution,
     ranked_tier,
@@ -35,7 +43,9 @@ from ..config import config
 
 log = logging.getLogger(__name__)
 
-REFRESH_MINUTES = 30
+# Seven clubs every 10 minutes is about 1,000 requests a day, which needs the
+# free API key (3,000/day). Without one the 500/day anonymous limit allows 30.
+REFRESH_MINUTES = 10 if config.brawltools_api_key else 30
 RANKED_MAX_AGE = 3 * 3600
 KV_KEY = "club_overview"
 ACCENT = 0xF2B84B
@@ -305,10 +315,13 @@ class ClubOverview(commands.Cog):
     async def refresh(self) -> None:
         # An exception escaping here would stop the loop for good.
         try:
-            await self._refresh_clubs()
+            changes = await self._refresh_clubs()
             await self.update_message()
             if await self._refresh_ranked():
                 await self.update_message()
+            if changes:
+                # After the ranked refresh, so new members already have a rank.
+                self.bot.dispatch("club_changes", changes)
         except Exception:
             log.exception("Club overview refresh failed")
 
@@ -317,16 +330,44 @@ class ClubOverview(commands.Cog):
         await self.bot.wait_until_ready()
         await self.icons.sync(self.bot)
 
-    async def _refresh_clubs(self) -> None:
+    async def _refresh_clubs(self) -> list[ClubChanges]:
+        changes: list[ClubChanges] = []
         for tag in CLUB_TAGS:
             try:
                 data = await self.api.club(tag)
             except ApiError as e:
                 log.warning("Club refresh: %s", e)
                 continue
+            if not data["members"]:
+                # A real club always has its president, so this is a bad response.
+                log.warning("Club refresh: %s came back with no members, ignored", tag)
+                continue
             now = time.time()
+            if previous := self._snapshots.get(tag):
+                if events := diff_club(tag, previous[0], data):
+                    changes.append(ClubChanges(tag, events, previous[1], now))
             self._snapshots[tag] = (data, now)
             await self.bot.db.save_club_snapshot(tag, data, now)
+        return await self._record(changes)
+
+    async def _record(self, changes: list[ClubChanges]) -> list[ClubChanges]:
+        """Link moves between TPCD clubs, then store the events."""
+        if not changes:
+            return []
+        events = [e for c in changes for e in c.events]
+        players = sorted({e.player for e in events if e.player})
+        linked = iter(
+            link_moves(
+                events,
+                await self.bot.db.latest_club_events("leave", players),
+                await self.bot.db.latest_club_events("join", players),
+                time.time(),
+            )
+        )
+        changes = [dataclasses.replace(c, events=[next(linked) for _ in c.events]) for c in changes]
+        for c in changes:
+            await self.bot.db.add_club_events([dataclasses.asdict(e) for e in c.events], c.at)
+        return changes
 
     async def _refresh_ranked(self) -> int:
         now = time.time()

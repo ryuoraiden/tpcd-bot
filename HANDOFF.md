@@ -74,12 +74,19 @@ Staff-gated: create/start/report/cancel/(register is open, unregister captain-or
 - Quota: 500 requests/day per IP without a key. 7 clubs x 48 = 336, the rest goes to ranked lookups (one request per player) through `ranked_budget`. Any new feature that calls the API has to fit in this, or needs the free key (3,000/day).
 - Icons are application emojis, uploaded once from `bot/data/assets/emojis` on startup.
 
+### Club logs (2026-12-09)
+
+- Every check of a club is diffed against the last snapshot (`diff_club` in `bot/clubs.py`), so logs cost no extra API requests. `link_moves` marks moves between TPCD clubs (same check, or a leave within 7 days) and rejoins, and works out how long a leaver stayed from our own join records.
+- Events go into the `club_events` table, then `club_overview` dispatches `club_changes` after the ranked refresh (so new members already have a rank). `bot/cogs/club_logs.py` only renders and posts: one message per club per check, split if it gets long. Setup lives in `kv` under `club_logs`: `{"guild_id", "channels": {club tag: channel id}}`. A deleted channel is dropped on the next post.
+- The check interval is 10 minutes with `BRAWLTOOLS_API_KEY` set (about 1,000 of the 3,000 daily requests), 30 without. A gap of over 3 intervals (bot or API down) adds a "Happened between" line.
+- BrawlTools also has `/clubs/{tag}/log` (works with the free key, 25 entries a page). Not used; could backfill "member since" for people who joined before we started tracking.
+
 ### BrawlTools replacement roadmap
 
 The BrawlTools Discord bot shut down in December 2026. Their API stays up. The bot was closed source, but its command docs are archived: `web.archive.org/web/2026/https://docs.brawltools.net/books/commands`.
 
 1. [x] Club overview
-2. [ ] Club logs: joins, leaves, role changes, description changes, club opened/closed, member count. Can be built by diffing `club_snapshots` with no extra requests
+2. [x] Club logs
 3. [ ] Verification: link a Brawl Stars account, get club/trophy/verified roles, nickname `TPCD(number) | in-game name`. BrawlTools had a verify panel (Verify / Accounts / Update), `/verify`, `/update`, `/accounts`, `/find`, staff `/tag set` and `/unverify`, and a role resync every 22h
 4. [ ] Blacklist: alert staff when a listed player joins a club (needs club logs)
 
