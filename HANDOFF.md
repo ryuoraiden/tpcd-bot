@@ -67,6 +67,22 @@ Team: `/tournament create` (mode Team) posts an embed with no buttons. A captain
 
 Staff-gated: create/start/report/cancel/(register is open, unregister captain-or-staff). Open: join/leave/register/bracket/list. `tournament.py` is pure and covered by offline sims: solo 2-32 players and team 2-16 teams, each checking every match resolves, ping rosters are correct, and the top seed wins when the better seed always wins. DB migration (ADD COLUMN, tested idempotent + against a pre-existing DB) runs in `db.connect()`.
 
+### Club overview (2026-12-08, first BrawlTools replacement)
+
+- `bot/clubs.py` (pure: club tags, summaries, ranked tiers, request budget), `bot/brawltools.py` (API client), `bot/cogs/club_overview.py` (`/club` group, 30 min loop, views). Built with Components V2 (`LayoutView`), so discord.py >= 2.6. Limits: 40 components and 4000 characters per message, both covered by a worst-case test. An 8th club still fits, a 9th does not.
+- Tables: `club_snapshots` (raw API payload per club), `player_ranked`. Message location is in `kv` under `club_overview`.
+- Quota: 500 requests/day per IP without a key. 7 clubs x 48 = 336, the rest goes to ranked lookups (one request per player) through `ranked_budget`. Any new feature that calls the API has to fit in this, or needs the free key (3,000/day).
+- Icons are application emojis, uploaded once from `bot/data/assets/emojis` on startup.
+
+### BrawlTools replacement roadmap
+
+The BrawlTools Discord bot shut down in December 2026. Their API stays up. The bot was closed source, but its command docs are archived: `web.archive.org/web/2026/https://docs.brawltools.net/books/commands`.
+
+1. [x] Club overview
+2. [ ] Club logs: joins, leaves, role changes, description changes, club opened/closed, member count. Can be built by diffing `club_snapshots` with no extra requests
+3. [ ] Verification: link a Brawl Stars account, get club/trophy/verified roles, nickname `TPCD(number) | in-game name`. BrawlTools had a verify panel (Verify / Accounts / Update), `/verify`, `/update`, `/accounts`, `/find`, staff `/tag set` and `/unverify`, and a role resync every 22h
+4. [ ] Blacklist: alert staff when a listed player joins a club (needs club logs)
+
 ### Club Member sync (2026-07-19)
 
 - `bot/cogs/club_sync.py`: keeps @Club Member (1372179943538299021) equal to "has any TPCD¹..⁷ club role" (7 ids hardcoded in CLUB_ROLE_IDS). Live via on_member_update (only fires when club/member roles changed), plus `tasks.loop(hours=6)` reconcile that also runs at startup. `/clubsync` (staff) forces it and reports counts. Members intent is now enabled unconditionally in `__main__.py` (welcome/goodbye, club sync, and giveaway re-validation all rely on it). Bot's Manage Roles + position verified: TPCD Bot role at 123, Club Member at 87.
@@ -113,7 +129,7 @@ Staff-gated: create/start/report/cancel/(register is open, unregister captain-or
 | Scope | "Go full on": SQLite + analytics + full command set, not a minimal JSON-file service |
 | Storage | SQLite over JSON state files |
 | Hosting | Oracle Always Free (owner had the instance for NITC bot); didn't wait for GitHub Education |
-| BrawlTools | Do NOT build clan-management features; TPCD pays for BrawlTools premium. Future niches: manager application pipeline, inter-club tournaments, transfer tracking |
+| BrawlTools | Reversed 2026-12-08: the BrawlTools bot shut down, so TPCD Bot now replaces its useful features (see roadmap above). Other niches: manager application pipeline, inter-club tournaments, transfer tracking |
 
 ## Question bank design
 

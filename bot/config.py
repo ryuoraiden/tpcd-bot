@@ -38,6 +38,7 @@ class Config:
     timezone: str = os.getenv("TIMEZONE", "Asia/Kolkata")
     poll_duration_hours: int = _int_env("POLL_DURATION_HOURS", 24)
     weekly_recap: bool = os.getenv("WEEKLY_RECAP", "1") == "1"
+    brawltools_api_key: str = os.getenv("BRAWLTOOLS_API_KEY", "").strip()
     db_path: Path = PROJECT_ROOT / os.getenv("DB_PATH", "data/tpcd.db")
 
     @property

@@ -130,6 +130,16 @@ CREATE TABLE IF NOT EXISTS sticky_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_sticky_messages_guild
     ON sticky_messages(guild_id, active);
+CREATE TABLE IF NOT EXISTS club_snapshots (
+    tag        TEXT PRIMARY KEY,
+    data_json  TEXT NOT NULL,
+    fetched_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS player_ranked (
+    tag        TEXT PRIMARY KEY,
+    ranked     INTEGER,
+    fetched_at REAL NOT NULL
+);
 """
 
 # Applied on connect for tables that predate a column. Each is tried once;
@@ -196,6 +206,37 @@ class Database:
                 (key, value),
             )
         await self.conn.commit()
+
+    # -- clubs ------------------------------------------------------------
+
+    async def save_club_snapshot(self, tag: str, data: dict[str, Any], fetched_at: float) -> None:
+        await self.conn.execute(
+            "INSERT INTO club_snapshots (tag, data_json, fetched_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(tag) DO UPDATE SET data_json = excluded.data_json, "
+            "fetched_at = excluded.fetched_at",
+            (tag, json.dumps(data, ensure_ascii=False), fetched_at),
+        )
+        await self.conn.commit()
+
+    async def club_snapshots(self) -> dict[str, tuple[dict[str, Any], float]]:
+        async with self.conn.execute("SELECT * FROM club_snapshots") as cur:
+            return {
+                row["tag"]: (json.loads(row["data_json"]), row["fetched_at"])
+                for row in await cur.fetchall()
+            }
+
+    async def save_player_ranked(self, tag: str, ranked: int | None, fetched_at: float) -> None:
+        await self.conn.execute(
+            "INSERT INTO player_ranked (tag, ranked, fetched_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(tag) DO UPDATE SET ranked = excluded.ranked, "
+            "fetched_at = excluded.fetched_at",
+            (tag, ranked, fetched_at),
+        )
+        await self.conn.commit()
+
+    async def player_ranked(self) -> dict[str, tuple[int | None, float]]:
+        async with self.conn.execute("SELECT * FROM player_ranked") as cur:
+            return {row["tag"]: (row["ranked"], row["fetched_at"]) for row in await cur.fetchall()}
 
     # -- sticky messages ------------------------------------------------
 
