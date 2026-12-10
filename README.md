@@ -14,6 +14,8 @@ Custom bot for the TPCD (Teamer Pest Control Department) Discord server.
 
 **Club overview.** One live message showing all seven TPCD clubs: trophies, entry requirement, open spots, who's online, staff, ranked range and Mega Pig wins, plus a menu to open any club's full roster. Edits itself every 10 minutes (30 without an API key).
 
+**Levels.** Replaces AmariBot and works the same way, so nobody loses progress: 1 XP per message with an 8 second cooldown, Amari's level curve, and the same stacking level roles (Novice at 1 up to Celestial at 25). `/rank` shows a level card, `/leaderboard normal` ranks everyone with paging, and staff can copy everyone's XP over from Amari's leaderboard. Level-up messages use TPCD's own texts for reward levels.
+
 **Club logs.** Posts who joined, left, got promoted or demoted, and when a club changes its requirement, type, name or description. Moves between TPCD clubs are linked ("joined from TPCD²"), leavers show how long they stayed, and every message shows the new member count. All clubs can share one channel or each get their own. Every Monday at 12 AM each logged club also gets its weekly trophy progression: every member ranked by trophies gained, with the ones who gained nothing listed separately.
 
 ## Setup
@@ -103,6 +105,18 @@ All gated to Captain / 1st Commander / Manager (or anyone with Manage Server), r
 | `/club progress <club> [period]` | Staff: trophies each member gained today, this week or this month (only you see it) |
 
 Club data comes from the [BrawlTools API](https://brawltools.net/docs). It works without a key (clubs checked every 30 minutes), but a free one in `BRAWLTOOLS_API_KEY` checks every 10 minutes and keeps ranked tiers fresher. Game icons in `bot/data/assets/emojis` belong to Supercell and are used under its [Fan Content Policy](https://supercell.com/en/fan-content-policy/); this project is not affiliated with Supercell.
+
+### Level commands
+
+| Command | What it does |
+|---|---|
+| `/rank [member]` | Level card: level, XP, server rank, weekly rank and weekly XP |
+| `/leaderboard normal [page]` | Everyone ranked by XP, 10 a page. Buttons flip pages or jump to you; anyone else who clicks gets their own copy |
+| `/xp import` | Staff: copy everyone's XP from AmariBot's leaderboard. Replaces what's stored for those members |
+| `/xp levelups <where> [channel]` | Staff: level-up messages off, where the member chats, or in one channel. Off until set |
+| `/xp preview <level>` | Staff: see the level-up message for a level (only you see it) |
+
+Level roles stack and are given on level-up, along with any lower ones the member is missing. The bot needs **Manage Roles** with its role above the level roles. XP only counts in the TPCD server, never for bots, and keeps counting after someone leaves in case they come back.
 
 ### Sticky commands
 

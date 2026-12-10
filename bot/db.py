@@ -150,6 +150,13 @@ CREATE TABLE IF NOT EXISTS club_events (
 );
 CREATE INDEX IF NOT EXISTS idx_club_events_player
     ON club_events(player_tag, kind, at);
+CREATE TABLE IF NOT EXISTS levels (
+    user_id     INTEGER PRIMARY KEY,
+    xp          INTEGER NOT NULL DEFAULT 0,
+    weekly_xp   INTEGER NOT NULL DEFAULT 0,
+    name        TEXT NOT NULL DEFAULT '',
+    updated_at  REAL
+);
 -- Each member's trophies at the first check of every day (days start at midnight).
 CREATE TABLE IF NOT EXISTS member_trophies (
     day         TEXT NOT NULL,
@@ -302,6 +309,43 @@ class Database:
 
     async def prune_member_trophies(self, before: str) -> None:
         await self.conn.execute("DELETE FROM member_trophies WHERE day < ?", (before,))
+        await self.conn.commit()
+
+    # -- levels -----------------------------------------------------------
+
+    async def add_xp(self, user_id: int, amount: int, name: str, at: float) -> int:
+        """Add XP (and weekly XP); returns the new total."""
+        async with self.conn.execute(
+            "INSERT INTO levels (user_id, xp, weekly_xp, name, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET xp = xp + excluded.xp, "
+            "weekly_xp = weekly_xp + excluded.weekly_xp, name = excluded.name, "
+            "updated_at = excluded.updated_at RETURNING xp",
+            (user_id, amount, amount, name, at),
+        ) as cur:
+            total = (await cur.fetchone())[0]
+        await self.conn.commit()
+        return total
+
+    async def get_xp(self, user_id: int) -> aiosqlite.Row | None:
+        async with self.conn.execute("SELECT * FROM levels WHERE user_id = ?", (user_id,)) as cur:
+            return await cur.fetchone()
+
+    async def all_xp(self) -> list[aiosqlite.Row]:
+        async with self.conn.execute("SELECT * FROM levels") as cur:
+            return list(await cur.fetchall())
+
+    async def xp_count(self) -> int:
+        async with self.conn.execute("SELECT COUNT(*) FROM levels") as cur:
+            return (await cur.fetchone())[0]
+
+    async def import_xp(self, rows: list[tuple[int, int, int, str]], at: float) -> None:
+        """(user id, xp, weekly xp, name) rows replace whatever is stored for those users."""
+        await self.conn.executemany(
+            "INSERT INTO levels (user_id, xp, weekly_xp, name, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET xp = excluded.xp, weekly_xp = excluded.weekly_xp, "
+            "name = excluded.name, updated_at = excluded.updated_at",
+            [(*row, at) for row in rows],
+        )
         await self.conn.commit()
 
     async def latest_club_events(self, kind: str, players: list[str]) -> dict[str, tuple[str, float]]:

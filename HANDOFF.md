@@ -87,6 +87,15 @@ Staff-gated: create/start/report/cancel/(register is open, unregister captain-or
 - Progress = current trophies minus the player's first saved row in the period. Players whose first row is later or in another club get 🆕. If most members went down, a note says a trophy reset probably happened.
 - `/club progress` (staff, ephemeral) shows today, this week or this month on demand. The first week and month after deploy are partial and say so.
 
+### Levels (2026-12-10, replaces AmariBot)
+
+- Matches Amari exactly so imported XP keeps everyone's level: total XP for level L is `20*(L-1)^2 + 35` (from Amari's own XP calculator at amaribot.com/xp-info), 1 XP per message, 8 s cooldown per user (Amari's defaults, TPCD never changed them as far as we know). Pure logic in `bot/levels.py`, card in `bot/rank_card.py`, cog in `bot/cogs/levels.py`, table `levels(user_id, xp, weekly_xp, name, updated_at)`.
+- Level roles stack (checked on the server: members hold every role up to their level). The bot adds missing ones only on a level-up, never strips any.
+- `/xp import` reads Amari's public leaderboard (`amaribot.com/api/leaderboard?guildId=&page=`, header `x-user-agent: Amari-bot-v1`, 50 a page; page 2 repeats the last row of page 1). If ranks shift mid-import and someone goes missing it reads again. Overwrites XP and weekly XP for everyone on Amari's board, keeps the rest. 477 members at the time of writing, every Amari level matched the formula.
+- Level-up messages are off by default (`/xp levelups`) so they don't double up while Amari is still in the server. Reward levels use TPCD's texts from Amari's `announce level` (reworded a bit, no em dashes); other levels use Amari's default "Congrats, you have now reached Level N" plus the next reward. Only the member is pinged, never the role.
+- Weekly XP is counted and imported but there's no weekly leaderboard or `weekly winners` reset yet. That's next. Not copied from Amari: voice XP, per-channel multipliers, no-XP channels (the API doesn't expose TPCD's settings).
+- Switching over: run `/xp import` right before kicking Amari, then `/xp levelups` to turn on our messages.
+
 ### BrawlTools replacement roadmap
 
 The BrawlTools Discord bot shut down in December 2026. Their API stays up. The bot was closed source, but its command docs are archived: `web.archive.org/web/2026/https://docs.brawltools.net/books/commands`.
