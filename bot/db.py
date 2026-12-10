@@ -150,6 +150,14 @@ CREATE TABLE IF NOT EXISTS club_events (
 );
 CREATE INDEX IF NOT EXISTS idx_club_events_player
     ON club_events(player_tag, kind, at);
+-- Each member's trophies at the first check of every day (days start at midnight).
+CREATE TABLE IF NOT EXISTS member_trophies (
+    day         TEXT NOT NULL,
+    player_tag  TEXT NOT NULL,
+    club_tag    TEXT NOT NULL,
+    trophies    INTEGER NOT NULL,
+    PRIMARY KEY (day, player_tag)
+);
 """
 
 # Applied on connect for tables that predate a column. Each is tried once;
@@ -248,12 +256,52 @@ class Database:
         async with self.conn.execute("SELECT * FROM player_ranked") as cur:
             return {row["tag"]: (row["ranked"], row["fetched_at"]) for row in await cur.fetchall()}
 
-    async def add_club_events(self, events: list[dict[str, Any]], at: float) -> None:
-        """Each event is a dict with at least club, kind and player."""
+    async def add_club_events(self, events: list[tuple[dict[str, Any], float]]) -> None:
+        """(event, time) pairs; each event is a dict with at least club, kind and player."""
         await self.conn.executemany(
             "INSERT INTO club_events (club_tag, kind, player_tag, data_json, at) VALUES (?, ?, ?, ?, ?)",
-            [(e["club"], e["kind"], e["player"], json.dumps(e, ensure_ascii=False), at) for e in events],
+            [(e["club"], e["kind"], e["player"], json.dumps(e, ensure_ascii=False), at) for e, at in events],
         )
+        await self.conn.commit()
+
+    async def club_event_times(self) -> dict[tuple[str, str, str], list[float]]:
+        """{(club, kind, player): [times]} for every stored event."""
+        out: dict[tuple[str, str, str], list[float]] = {}
+        async with self.conn.execute("SELECT club_tag, kind, player_tag, at FROM club_events") as cur:
+            for row in await cur.fetchall():
+                out.setdefault((row["club_tag"], row["kind"], row["player_tag"]), []).append(row["at"])
+        return out
+
+    async def save_member_trophies(self, day: str, rows: list[tuple[str, str, int]]) -> None:
+        """(player, club, trophies) rows; the first save of a day is kept."""
+        await self.conn.executemany(
+            "INSERT OR IGNORE INTO member_trophies (day, player_tag, club_tag, trophies) VALUES (?, ?, ?, ?)",
+            [(day, *row) for row in rows],
+        )
+        await self.conn.commit()
+
+    async def first_member_trophies(self, since: str, players: list[str]) -> dict[str, tuple[str, str, int]]:
+        """{player: (day, club, trophies)} from each player's first record on or after `since`."""
+        if not players:
+            return {}
+        marks = ",".join("?" * len(players))
+        # SQLite fills the bare columns from the row that has the MIN(day).
+        async with self.conn.execute(
+            f"SELECT player_tag, club_tag, trophies, MIN(day) AS day FROM member_trophies "
+            f"WHERE day >= ? AND player_tag IN ({marks}) GROUP BY player_tag",
+            (since, *players),
+        ) as cur:
+            return {
+                row["player_tag"]: (row["day"], row["club_tag"], row["trophies"])
+                for row in await cur.fetchall()
+            }
+
+    async def first_trophy_day(self) -> str | None:
+        async with self.conn.execute("SELECT MIN(day) FROM member_trophies") as cur:
+            return (await cur.fetchone())[0]
+
+    async def prune_member_trophies(self, before: str) -> None:
+        await self.conn.execute("DELETE FROM member_trophies WHERE day < ?", (before,))
         await self.conn.commit()
 
     async def latest_club_events(self, kind: str, players: list[str]) -> dict[str, tuple[str, float]]:

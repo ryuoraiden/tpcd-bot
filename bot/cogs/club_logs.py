@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import date, timedelta
 
 import discord
 from discord import app_commands
@@ -34,6 +35,8 @@ from .club_overview import (
     _club_url,
     _safe,
     _stat,
+    club_autocomplete,
+    club_names,
 )
 
 log = logging.getLogger(__name__)
@@ -62,12 +65,19 @@ def _details(*parts: str) -> str:
 
 
 def _duration(seconds: float) -> str:
+    def plural(n: int, unit: str) -> str:
+        return f"{n} {unit}" + ("s" if n != 1 else "")
+
+    days = seconds / 86400
     if seconds < 3600:
         return f"{max(1, int(seconds // 60))} min"
-    if seconds < 2 * 86400:
-        hours = int(seconds // 3600)
-        return f"{hours} hour" + ("s" if hours > 1 else "")
-    return f"{int(seconds // 86400)} days"
+    if days < 2:
+        return plural(int(seconds // 3600), "hour")
+    if days < 60:
+        return plural(int(days), "day")
+    if days < 730:
+        return plural(int(days // 30.4), "month")
+    return plural(int(days // 365), "year")
 
 
 def event_lines(
@@ -183,24 +193,6 @@ def _overview(client: discord.Client):
     return client.get_cog("ClubOverview")
 
 
-def club_names(client: discord.Client) -> dict[str, str]:
-    overview = _overview(client)
-    names = {c.tag: c.name for c in overview.summaries()} if overview else {}
-    return {tag: names.get(tag, f"TPCD club {i}") for i, tag in enumerate(CLUB_TAGS, 1)}
-
-
-async def club_autocomplete(
-    interaction: discord.Interaction, current: str
-) -> list[app_commands.Choice[str]]:
-    names = club_names(interaction.client)
-    current = current.lower()
-    return [
-        app_commands.Choice(name=f"{names[tag]} #{tag}", value=tag)
-        for i, tag in enumerate(CLUB_TAGS, 1)
-        if current in f"{names[tag]} {tag} {i}".lower()
-    ]
-
-
 class ClubLogs(commands.Cog):
     clublogs = app_commands.Group(
         name="clublogs", description="Post TPCD club joins, leaves and changes", guild_only=True
@@ -218,6 +210,28 @@ class ClubLogs(commands.Cog):
 
     # -- posting -----------------------------------------------------------
 
+    async def _post(self, setup: dict, tag: str, views: list[discord.ui.LayoutView], gone: set[int]) -> None:
+        """Send a club's messages to its log channel; remember channels that are gone."""
+        channel_id = setup["channels"].get(tag)
+        if not channel_id or channel_id in gone:
+            return
+        channel = self.bot.get_partial_messageable(channel_id, guild_id=setup["guild_id"])
+        for view in views:
+            try:
+                await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
+            except discord.NotFound:
+                log.warning("Club log channel %s no longer exists, dropping it", channel_id)
+                gone.add(channel_id)
+                return
+            except discord.HTTPException:
+                log.warning("Could not post the club log for %s", tag, exc_info=True)
+                return
+
+    async def _forget(self, setup: dict, gone: set[int]) -> None:
+        if gone:
+            setup["channels"] = {t: c for t, c in setup["channels"].items() if c not in gone}
+            await self._save(setup)
+
     @commands.Cog.listener()
     async def on_club_changes(self, changes: list[ClubChanges]) -> None:
         setup = await self._load()
@@ -229,23 +243,29 @@ class ClubLogs(commands.Cog):
         ranked = overview.ranked_map()
         gone: set[int] = set()
         for change in changes:
-            channel_id = setup["channels"].get(change.tag)
-            if not channel_id or channel_id in gone:
+            views = log_views(change, clubs.get(change.tag), names, ranked, overview.icons)
+            await self._post(setup, change.tag, views, gone)
+        await self._forget(setup, gone)
+
+    @commands.Cog.listener()
+    async def on_club_new_day(self, day: date) -> None:
+        """Monday's first check posts last week's trophy progression."""
+        if day.weekday() != 0:
+            return
+        setup = await self._load()
+        overview = _overview(self.bot)
+        if not setup or overview is None:
+            return
+        gone: set[int] = set()
+        for tag in CLUB_TAGS:
+            if tag not in setup["channels"]:
                 continue
-            channel = self.bot.get_partial_messageable(channel_id, guild_id=setup["guild_id"])
-            for view in log_views(change, clubs.get(change.tag), names, ranked, overview.icons):
-                try:
-                    await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
-                except discord.NotFound:
-                    log.warning("Club log channel %s no longer exists, dropping it", channel_id)
-                    gone.add(channel_id)
-                    break
-                except discord.HTTPException:
-                    log.warning("Could not post the club log for %s", change.tag, exc_info=True)
-                    break
-        if gone:
-            setup["channels"] = {t: c for t, c in setup["channels"].items() if c not in gone}
-            await self._save(setup)
+            view = await overview.build_progress(
+                tag, day - timedelta(days=7), title="Weekly trophy progression", span="during the week", end=day
+            )
+            if view is not None:
+                await self._post(setup, tag, [view], gone)
+        await self._forget(setup, gone)
 
     # -- commands ----------------------------------------------------------
 

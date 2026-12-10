@@ -8,6 +8,11 @@ one request each, so those refresh in the background within the daily quota.
 Each check is also compared with the previous one. The differences (joins,
 leaves, promotions, setting changes) are stored in club_events and sent out
 as a `club_changes` event, which the club logs cog posts.
+
+The first check of each day (days start at midnight) also saves every member's
+trophies, which is what trophy progress is measured against. A new day is
+announced as `club_new_day`, and the club logs cog posts the weekly report
+on Mondays.
 """
 from __future__ import annotations
 
@@ -16,6 +21,7 @@ import dataclasses
 import json
 import logging
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import discord
@@ -27,17 +33,24 @@ from ..checks import staff_only
 from ..clubs import (
     CLUB_SIZE,
     CLUB_TAGS,
+    PERIODS,
     TYPE_LABELS,
     ClubChanges,
     ClubSummary,
+    Gain,
     clean_name,
+    day_start,
     diff_club,
+    history_events,
     link_moves,
+    period_start,
     ranked_budget,
     ranked_distribution,
     ranked_tier,
+    report_day,
     short_number,
     summarize,
+    trophy_gains,
 )
 from ..config import config
 
@@ -48,6 +61,10 @@ log = logging.getLogger(__name__)
 REFRESH_MINUTES = 10 if config.brawltools_api_key else 30
 RANKED_MAX_AGE = 3 * 3600
 KV_KEY = "club_overview"
+DAY_KEY = "club_progress_day"  # the last day whose starting trophies were saved
+HISTORY_KEY = "club_history_imported"  # clubs whose BrawlTools log was imported
+KEEP_DAYS = 70  # enough for this month and last
+MEDALS = ("🥇", "🥈", "🥉")
 ACCENT = 0xF2B84B
 EMOJI_DIR = Path(__file__).resolve().parent.parent / "data" / "assets" / "emojis"
 GAP = "\u2003"  # em space: separates stats without punctuation
@@ -274,6 +291,69 @@ class RosterView(discord.ui.LayoutView):
         self.add_item(box)
 
 
+class ProgressView(discord.ui.LayoutView):
+    """Trophies each member gained over a period, best first."""
+
+    def __init__(
+        self, club: ClubSummary, gains: list[Gain], icons: Icons, *, title: str, notes: list[str]
+    ) -> None:
+        super().__init__(timeout=None)
+        up = [g for g in gains if g.gain > 0]
+        flat = [g for g in gains if g.gain <= 0]
+        head = "\n".join([
+            f"### [{discord.utils.escape_markdown(club.name)}]({_club_url(club.tag)})",
+            f"-# {title}",
+            _line(
+                _stat(icons["trophy"], f"**{sum(g.gain for g in gains):+,}** in total"),
+                _stat(icons["members"], f"**{len(up)}/{len(gains)}** gained trophies"),
+            ),
+        ])
+        rows, used = [], 0
+        for place, g in enumerate(up, 1):
+            mark = MEDALS[place - 1] if place <= len(MEDALS) else f"`{place:>2}`"
+            row = f"{mark} {_safe(g.name)}{' 🆕' if g.new else ''}{GAP}**{g.gain:+,}**"
+            if used + len(row) + 1 > ROSTER_LIMIT - 400:  # leave room for the rest
+                rows.append(f"-# and {len(up) - place + 1} more")
+                break
+            rows.append(row)
+            used += len(row) + 1
+
+        box = discord.ui.Container(accent_color=ACCENT)
+        box.add_item(_section(head, _badge_url(club)))
+        if rows:
+            box.add_item(discord.ui.Separator())
+            box.add_item(discord.ui.TextDisplay("\n".join(rows)))
+        if flat:
+            names: list[str] = []
+            for i, g in enumerate(flat):
+                if sum(map(len, names)) > 500:
+                    names.append(f"and {len(flat) - i} more")
+                    break
+                names.append(_safe(g.name) + (f" ({g.gain:,})" if g.gain < 0 else ""))
+            box.add_item(discord.ui.TextDisplay(f"💤 **No progress:** {', '.join(names)}"))
+        if notes:
+            box.add_item(discord.ui.TextDisplay("\n".join(f"-# {n}" for n in notes)))
+        self.add_item(box)
+
+
+def club_names(client: discord.Client) -> dict[str, str]:
+    cog = client.get_cog("ClubOverview")
+    names = {c.tag: c.name for c in cog.summaries()} if cog else {}
+    return {tag: names.get(tag, f"TPCD club {i}") for i, tag in enumerate(CLUB_TAGS, 1)}
+
+
+async def club_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    names = club_names(interaction.client)
+    current = current.lower()
+    return [
+        app_commands.Choice(name=f"{names[tag]} #{tag}", value=tag)
+        for i, tag in enumerate(CLUB_TAGS, 1)
+        if current in f"{names[tag]} {tag} {i}".lower()
+    ]
+
+
 class ClubOverview(commands.Cog):
     club = app_commands.Group(name="club", description="TPCD club tools", guild_only=True)
 
@@ -316,13 +396,18 @@ class ClubOverview(commands.Cog):
     async def refresh(self) -> None:
         # An exception escaping here would stop the loop for good.
         try:
+            await self._import_history()  # does nothing once every club is done
+            started = time.time()
             changes = await self._refresh_clubs()
+            new_day = await self._record_trophies(started)
             await self.update_message()
             if await self._refresh_ranked():
                 await self.update_message()
             if changes:
                 # After the ranked refresh, so new members already have a rank.
                 self.bot.dispatch("club_changes", changes)
+            if new_day:
+                self.bot.dispatch("club_new_day", new_day)
         except Exception:
             log.exception("Club overview refresh failed")
 
@@ -366,9 +451,91 @@ class ClubOverview(commands.Cog):
             )
         )
         changes = [dataclasses.replace(c, events=[next(linked) for _ in c.events]) for c in changes]
-        for c in changes:
-            await self.bot.db.add_club_events([dataclasses.asdict(e) for e in c.events], c.at)
+        await self.bot.db.add_club_events([(dataclasses.asdict(e), c.at) for c in changes for e in c.events])
         return changes
+
+    async def _import_history(self) -> None:
+        """Copy BrawlTools' older join/leave records in, once per club.
+
+        That way "time in the club" and rejoins work for people who joined
+        before the bot started watching. Their log needs an API key.
+        """
+        if not config.brawltools_api_key:
+            return
+        raw = await self.bot.db.kv_get(HISTORY_KEY)
+        done = set(json.loads(raw)) if raw else set()
+        todo = [t for t in CLUB_TAGS if t not in done]
+        if not todo:
+            return
+        have = await self.bot.db.club_event_times()
+        for tag in todo:
+            try:
+                items = await self.api.club_log(tag)
+            except ApiError as e:
+                log.warning("History import: %s", e)
+                if e.status is None or e.status == 429 or e.status >= 500:
+                    continue  # try again next check
+                items = []  # refused for good, don't keep asking
+            rows = [
+                ({**dataclasses.asdict(e), "source": "brawltools"}, at)
+                for e, at in history_events(tag, items)
+                # skip what the bot already saw itself
+                if not any(abs(at - t) < 3 * 3600 for t in have.get((e.club, e.kind, e.player), ()))
+            ]
+            await self.bot.db.add_club_events(rows)
+            done.add(tag)
+            await self.bot.db.kv_set(HISTORY_KEY, json.dumps(sorted(done)))
+            log.info("History import: %d BrawlTools records for %s", len(rows), tag)
+
+    async def _record_trophies(self, since: float) -> date | None:
+        """Save each member's trophies at the day's first check.
+
+        Only clubs fetched after `since` count. Returns the day if it is a new one.
+        """
+        now = time.time()
+        day = report_day(now, config.tz)
+        rows = [
+            (m["tag"], tag, m.get("trophies") or 0)
+            for tag, (data, fetched) in self._snapshots.items()
+            if fetched >= since
+            for m in data["members"]
+        ]
+        if not rows:
+            return None
+        await self.bot.db.save_member_trophies(day.isoformat(), rows)
+        if await self.bot.db.kv_get(DAY_KEY) == day.isoformat():
+            return None
+        await self.bot.db.kv_set(DAY_KEY, day.isoformat())
+        await self.bot.db.prune_member_trophies((day - timedelta(days=KEEP_DAYS)).isoformat())
+        return day
+
+    async def build_progress(
+        self, tag: str, start: date, *, title: str, span: str, end: date | None = None
+    ) -> ProgressView | None:
+        """Progress from `start` until `end` (a day that just began) or until now.
+
+        None when there's nothing to compare yet.
+        """
+        club = next((c for c in self.summaries() if c.tag == tag), None)
+        first_day = await self.bot.db.first_trophy_day()
+        if club is None or first_day is None or (end and first_day >= end.isoformat()):
+            return None
+        since = max(start.isoformat(), first_day)
+        firsts = await self.bot.db.first_member_trophies(since, [m["tag"] for m in club.members])
+        gains = trophy_gains(tag, club.members, firsts, since)
+
+        tz = config.tz
+        begin = int(day_start(start, tz))
+        notes = [f"From <t:{begin}:f> to <t:{int(day_start(end, tz))}:f>" if end else f"Since <t:{begin}:f>"]
+        if any(g.new for g in gains):
+            notes.append(f"🆕 joined the club {span}")
+        if first_day > start.isoformat():
+            began = int(day_start(date.fromisoformat(first_day), tz))
+            notes.append(f"Tracking started <t:{began}:D>, so this doesn't cover the whole period.")
+        known = [g for g in gains if not g.new]
+        if known and sum(g.gain < 0 for g in known) * 2 > len(known):
+            notes.append("Most members went down, so a trophy reset probably happened.")
+        return ProgressView(club, gains, self.icons, title=title, notes=notes)
 
     async def _refresh_ranked(self) -> int:
         now = time.time()
@@ -474,6 +641,40 @@ class ClubOverview(commands.Cog):
         await interaction.followup.send(
             f"Posted: {posted.jump_url}\nIt updates itself every {REFRESH_MINUTES} minutes. "
             "Delete the message to stop it."
+        )
+
+    @club.command(name="progress", description="Trophies each member gained today, this week or this month")
+    @app_commands.describe(club="Which club", period="Defaults to this week")
+    @app_commands.choices(
+        period=[app_commands.Choice(name=word.capitalize(), value=key) for key, word in PERIODS.items()]
+    )
+    @app_commands.autocomplete(club=club_autocomplete)
+    @staff_only()
+    async def progress(
+        self,
+        interaction: discord.Interaction,
+        club: str,
+        period: app_commands.Choice[str] | None = None,
+    ) -> None:
+        if club not in CLUB_TAGS:
+            await interaction.response.send_message("Pick a club from the list.", ephemeral=True)
+            return
+        key = period.value if period else "week"
+        today = report_day(time.time(), config.tz)
+        view = await self.build_progress(
+            club,
+            period_start(today, key),
+            title=f"Trophy progression {PERIODS[key]}",
+            span=PERIODS[key],
+        )
+        if view is None:
+            await interaction.response.send_message(
+                "No trophy data yet. It starts with the first check after the bot comes online.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
         )
 
 

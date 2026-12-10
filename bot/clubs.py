@@ -5,6 +5,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
+from datetime import date, datetime, time as dt_time, timedelta, tzinfo
 from typing import Any, Iterable, Mapping
 
 # The seven TPCD clubs, in the order they are shown.
@@ -237,3 +238,85 @@ def link_moves(
             )
         out.append(e)
     return out
+
+
+def history_events(tag: str, items: Iterable[Mapping[str, Any]]) -> list[tuple[ClubEvent, float]]:
+    """Joins, leaves and role changes from BrawlTools' club log, with their times."""
+    out = []
+    for item in items:
+        data = item.get("data") or {}
+        player = data.get("player") or {}
+        at = item.get("timestamp")
+        if not player.get("tag") or not at:
+            continue
+        base = dict(
+            club=tag,
+            player=player["tag"],
+            name=clean_name(player.get("name", "")),
+            trophies=player.get("trophies") or 0,
+        )
+        role = player.get("role")
+        if item.get("type") == "members" and isinstance(data.get("joined"), bool):
+            if data["joined"]:
+                out.append((ClubEvent(kind="join", new=role, **base), float(at)))
+            else:
+                out.append((ClubEvent(kind="leave", old=role, **base), float(at)))
+        elif item.get("type") == "role" and isinstance(role, dict) and role.get("old") and role.get("new"):
+            out.append((ClubEvent(kind="role", old=role["old"], new=role["new"], **base), float(at)))
+    return out
+
+
+# Trophy progress days start at this hour, local time. Midnight means weeks
+# run Monday 12 AM to Monday 12 AM.
+REPORT_HOUR = 0
+PERIODS = {"day": "today", "week": "this week", "month": "this month"}
+
+
+def report_day(ts: float, tz: tzinfo) -> date:
+    return (datetime.fromtimestamp(ts, tz) - timedelta(hours=REPORT_HOUR)).date()
+
+
+def day_start(day: date, tz: tzinfo) -> float:
+    """When a report day begins, as a unix time."""
+    return datetime.combine(day, dt_time(REPORT_HOUR), tz).timestamp()
+
+
+def period_start(day: date, period: str) -> date:
+    if period == "week":
+        return day - timedelta(days=day.weekday())
+    if period == "month":
+        return day.replace(day=1)
+    return day
+
+
+@dataclass(frozen=True)
+class Gain:
+    tag: str
+    name: str
+    gain: int
+    new: bool  # joined the club during the period
+
+
+def trophy_gains(
+    club: str,
+    members: Iterable[Mapping[str, Any]],
+    firsts: Mapping[str, tuple[str, str, int]],
+    since: str,
+) -> list[Gain]:
+    """Trophies each current member gained, most first.
+
+    firsts maps a player tag to their first saved (day, club, trophies) on or
+    after `since` (an ISO date). Someone with no record yet, or whose first
+    record is later or in another club, joined during the period.
+    """
+    gains = []
+    for m in members:
+        trophies = m.get("trophies") or 0
+        first = firsts.get(m["tag"])
+        if first is None:
+            gain, new = 0, True
+        else:
+            day, was_in, start = first
+            gain, new = trophies - start, day > since or was_in != club
+        gains.append(Gain(m["tag"], clean_name(m.get("name", "")), gain, new))
+    return sorted(gains, key=lambda g: g.gain, reverse=True)

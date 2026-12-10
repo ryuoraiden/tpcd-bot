@@ -50,7 +50,7 @@ class BrawlToolsClient:
             finally:
                 await asyncio.sleep(self._delay)
         data = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(data, dict) or "name" not in data:
+        if not isinstance(data, dict):
             raise ApiError(f"{path} returned an unexpected payload")
         return data
 
@@ -65,9 +65,22 @@ class BrawlToolsClient:
 
     async def club(self, tag: str) -> dict[str, Any]:
         data = await self._get(f"/clubs/{tag.lstrip('#')}")
-        if not isinstance(data.get("members"), list):
+        if "name" not in data or not isinstance(data.get("members"), list):
             raise ApiError(f"club {tag} came back without a member list")
         return data
 
     async def player(self, tag: str) -> dict[str, Any]:
-        return await self._get(f"/players/{tag.lstrip('#')}")
+        data = await self._get(f"/players/{tag.lstrip('#')}")
+        if "name" not in data:
+            raise ApiError(f"player {tag} came back without a name")
+        return data
+
+    async def club_log(self, tag: str, limit: int = 250) -> list[dict[str, Any]]:
+        """BrawlTools' own record of joins, leaves and changes, newest first.
+
+        Needs a key. 250 is the most it returns and there is no paging.
+        """
+        items = (await self._get(f"/clubs/{tag.lstrip('#')}/log?limit={limit}")).get("items")
+        if not isinstance(items, list):
+            raise ApiError(f"club log for {tag} came back without items")
+        return items
