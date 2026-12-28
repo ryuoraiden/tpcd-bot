@@ -51,12 +51,14 @@ from .club_overview import REFRESH_MINUTES, club_names
 log = logging.getLogger(__name__)
 
 SETTINGS_KEY = "verification"  # {"sync": bool, "proof": "auto" | "always"}
+CHECKS_KEY = "verification_checks"
 MAX_ACCOUNTS = 3
 PROFILE_MAX_AGE = 20 * 3600  # ranked and trophies of members outside our clubs
 PROFILES_PER_CYCLE = 5
 UPDATE_COOLDOWN = 60
 CHECK_COOLDOWN = 10
 LOOKUPS, LOOKUP_WINDOW = 12, 600  # per member, so nobody can burn the daily API quota
+CHECK_TIME = 60 * 60  # how long an icon check can be finished
 VIEW_TIMEOUT = 14 * 60  # Discord drops an ephemeral message's token after 15
 ACCENT, GREEN, RED = 0xF2B84B, 0x57F287, 0xED4245
 GAP = "\u2003"
@@ -136,12 +138,15 @@ class TagModal(discord.ui.Modal, title="Link your Brawl Stars account"):
 
 class PanelButton(
     discord.ui.DynamicItem[discord.ui.Button],
-    template=r"tpcd:bs:(?P<action>verify|accounts|update)",
+    template=r"tpcd:bs:(?P<action>verify|accounts|update|check|other)",
 ):
     LOOKS = {
         "verify": ("Verify", "✅", discord.ButtonStyle.success),
         "accounts": ("My accounts", "👤", discord.ButtonStyle.secondary),
         "update": ("Update roles", "🔄", discord.ButtonStyle.secondary),
+        # The last two are on the icon check, not the panel.
+        "check": ("Check", None, discord.ButtonStyle.success),
+        "other": ("Different account", None, discord.ButtonStyle.secondary),
     }
 
     def __init__(self, action: str) -> None:
@@ -159,7 +164,11 @@ class PanelButton(
         if cog is None:
             return
         if self.action == "verify":
+            await cog.open_verify(interaction)
+        elif self.action == "other":
             await interaction.response.send_modal(TagModal(cog))
+        elif self.action == "check":
+            await cog.press_check(interaction)
         elif self.action == "accounts":
             await cog.show_accounts(interaction)
         else:
@@ -195,6 +204,7 @@ class Verification(commands.Cog):
         self._bad_nicks: dict[int, str] = {}  # nicknames Discord refused, not worth retrying
         self._last_update: dict[int, float] = {}
         self._last_check: dict[int, float] = {}
+        self._checks: dict[int, dict] = {}  # unfinished icon checks: tag, name, icon, reason, until
         self._joined: set[int] = set()  # joined a club since the last sync
         self._lookups: dict[int, list[float]] = {}
 
@@ -202,6 +212,8 @@ class Verification(commands.Cog):
         self.links = {row["tag"]: Account(**row) for row in await self.bot.db.accounts()}
         if raw := await self.bot.db.kv_get(SETTINGS_KEY):
             self.settings.update(json.loads(raw))
+        if raw := await self.bot.db.kv_get(CHECKS_KEY):
+            self._checks = {int(u): c for u, c in json.loads(raw).items()}
         self.bot.add_dynamic_items(PanelButton)
 
     async def cog_unload(self) -> None:
@@ -390,51 +402,96 @@ class Verification(commands.Cog):
             view = card(str(e), color=RED)
         await interaction.followup.send(view=view, ephemeral=True, allowed_mentions=NONE)
 
+    def _room_for(self, user_id: int, tag: str) -> None:
+        mine = self.of(user_id)
+        if len(mine) >= MAX_ACCOUNTS and all(a.tag != tag for a in mine):
+            raise Refused(f"You already have {MAX_ACCOUNTS} accounts linked. Unlink one first, under **My accounts**.")
+
     async def _start(self, member: discord.Member, raw: str) -> discord.ui.LayoutView:
         tag = parse_tag(raw)
         if tag is None:
             raise Refused("That isn't a player tag. It's under your name on your profile in the game, "
                           "and looks like `#ABC123XYZ`.")
-        mine, owner = self.of(member.id), self.links.get(tag)
-        if len(mine) >= MAX_ACCOUNTS and all(a.tag != tag for a in mine):
-            raise Refused(f"You already have {MAX_ACCOUNTS} accounts linked. Unlink one first, under **My accounts**.")
+        owner = self.links.get(tag)
+        self._room_for(member.id, tag)
         profile = await self._member_profile(member, tag)
         account = self._fresh(Account(tag, member.id, linked_at=time.time()), profile)
         if owner and owner.user_id == member.id:
             return await self.finish(member, replace(account, source=owner.source, linked_at=owner.linked_at), profile)
         if reason := self._proof_reason(account, taken=owner is not None):
-            icon = pick_icon((profile.get("icon") or {}).get("id"), profile.get("trophies") or 0)
-            return self.proof_view(member, account, icon, reason)
+            now, pending = (profile.get("icon") or {}).get("id"), self._pending(member.id)
+            if pending is None or pending["tag"] != tag:
+                pending = {"tag": tag, "icon": pick_icon(now, profile.get("trophies") or 0)}
+            elif now == pending["icon"]:  # typed the tag again after changing it
+                return await self.finish(member, replace(account, source="proof"), profile, proven=True)
+            pending |= {"name": account.name, "reason": reason, "until": time.time() + CHECK_TIME}
+            await self._remember(member.id, pending)
+            return self.proof_view(pending)
         return await self.finish(member, account, profile)
 
-    def proof_view(self, member: discord.Member, account: Account, icon: int, reason: str,
-                   note: str = "") -> discord.ui.LayoutView:
-        async def check(interaction: discord.Interaction) -> None:
-            if time.monotonic() - self._last_check.get(member.id, -CHECK_COOLDOWN) < CHECK_COOLDOWN:
-                await interaction.response.send_message("Give it a few seconds before checking again.", ephemeral=True)
-                return
-            self._last_check[member.id] = time.monotonic()
-            await interaction.response.defer()
-            try:
-                profile = await self._member_profile(member, account.tag)
-                if (profile.get("icon") or {}).get("id") == icon:
-                    fresh = self._fresh(replace(account, source="proof"), profile)
-                    view = await self.finish(member, fresh, profile, proven=True)
-                else:
-                    view = self.proof_view(member, account, icon, reason, "Your icon hasn't changed yet. The game "
-                                           "can take a minute or two to show it, so wait a bit and check again.")
-            except Refused as e:
-                view = self.proof_view(member, account, icon, reason, str(e))
-            await interaction.edit_original_response(view=view, allowed_mentions=NONE)
+    # An icon check is remembered instead of living in its message: members leave
+    # Discord to change the icon, and by the time they're back the app has often
+    # dropped the message.
 
-        text = (f"### Is {_name(account.name)} yours?\n{reason}\n\n"
-                f"1. In Brawl Stars, change your profile icon to this one: **{PROOF_ICONS[icon][1]}**\n"
+    def _pending(self, user_id: int) -> dict | None:
+        check = self._checks.get(user_id)
+        return check if check and check["until"] > time.time() else None
+
+    async def _remember(self, user_id: int, check: dict | None) -> None:
+        checks = {**self._checks, user_id: check}
+        self._checks = {u: c for u, c in checks.items() if c and c["until"] > time.time()}
+        await self.bot.db.kv_set(CHECKS_KEY, json.dumps(self._checks))
+
+    async def open_verify(self, interaction: discord.Interaction) -> None:
+        """Verify was pressed: carry on with an unfinished check, or ask for a tag."""
+        if self._pending(interaction.user.id) is None:
+            await interaction.response.send_modal(TagModal(self))
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.followup.send(view=await self._check(interaction.user), ephemeral=True, allowed_mentions=NONE)
+
+    async def press_check(self, interaction: discord.Interaction) -> None:
+        if self._cooling(interaction.user.id):
+            await interaction.response.send_message("Give it a few seconds before checking again.", ephemeral=True)
+            return
+        await interaction.response.defer()
+        await interaction.edit_original_response(view=await self._check(interaction.user), allowed_mentions=NONE)
+
+    def _cooling(self, user_id: int) -> bool:
+        return time.monotonic() - self._last_check.get(user_id, -CHECK_COOLDOWN) < CHECK_COOLDOWN
+
+    async def _check(self, member: discord.Member) -> discord.ui.LayoutView:
+        """Linked if the icon is there now, otherwise the same step again."""
+        pending = self._pending(member.id)
+        if pending is None:
+            return card("That check ran out. Press **Verify** again to get a new icon.", color=RED,
+                        buttons=[PanelButton("verify")])
+        if self._cooling(member.id):
+            return self.proof_view(pending)
+        self._last_check[member.id] = time.monotonic()
+        try:
+            self._room_for(member.id, pending["tag"])
+            profile = await self._member_profile(member, pending["tag"])
+            if (profile.get("icon") or {}).get("id") == pending["icon"]:
+                account = Account(pending["tag"], member.id, source="proof", linked_at=time.time())
+                return await self.finish(member, self._fresh(account, profile), profile, proven=True)
+            note = ("Your icon hasn't changed yet. The game can take a minute or two to show it, "
+                    "so wait a bit and check again.")
+        except Refused as e:
+            note = str(e)
+        return self.proof_view(pending, note)
+
+    @staticmethod
+    def proof_view(check: dict, note: str = "") -> discord.ui.LayoutView:
+        text = (f"### Is {_name(check['name'])} yours?\n{check['reason']}\n\n"
+                f"1. In Brawl Stars, change your profile icon to this one: **{PROOF_ICONS[check['icon']][1]}**\n"
                 "2. Come back here and press **Check**\n"
-                "-# You can change it back right after.")
+                "-# If this message is gone when you're back, just press **Verify** again. The icon stays the same "
+                f"until <t:{int(check['until'])}:t>, and you can change it back once you're verified.")
         if note:
             text += f"\n\n⏳ {note}"
-        return card(text, image=_icon_url(icon), timeout=VIEW_TIMEOUT,
-                    buttons=[Click(check, label="Check", style=discord.ButtonStyle.success)])
+        return card(text, image=_icon_url(check["icon"]), timeout=VIEW_TIMEOUT,
+                    buttons=[PanelButton("check"), PanelButton("other")])
 
     async def finish(self, member: discord.Member, account: Account, profile: dict, *,
                      proven: bool = False, by: discord.abc.User | None = None) -> discord.ui.LayoutView:
@@ -444,6 +501,8 @@ class Verification(commands.Cog):
         if moved and not proven and by is None:
             raise Refused("Someone else linked this account a moment ago. Try again.")
         await self._save([account])
+        if (check := self._checks.get(member.id)) and check["tag"] == account.tag:
+            await self._remember(member.id, None)
         if moved and (previous := member.guild.get_member(before.user_id)):
             await self.sync_member(previous)
         outcome = await self.sync_member(member, reset=True)
@@ -550,7 +609,7 @@ class Verification(commands.Cog):
     @app_commands.guild_only()
     async def verify(self, interaction: discord.Interaction, tag: str | None = None) -> None:
         if tag is None:
-            await interaction.response.send_modal(TagModal(self))
+            await self.open_verify(interaction)
         else:
             await self.start(interaction, tag)
 

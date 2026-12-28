@@ -210,7 +210,10 @@ def text_of(view) -> str:
 
 
 def button(view, label: str):
-    return next(i for i in view.walk_children() if isinstance(i, discord.ui.Button) and i.label == label)
+    found = [i for i in view.walk_children() if isinstance(i, (discord.ui.Button, PanelButton))
+             and getattr(i, "item", i).label == label]
+    assert found, f"no {label} button"
+    return found[0]
 
 
 class CogTests(unittest.IsolatedAsyncioTestCase):
@@ -223,7 +226,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
                                 summaries=lambda: [SimpleNamespace(tag=C1, name="TPCD"), SimpleNamespace(tag=C2, name="TPCD²")])
         self.clubs = clubs
         self.bot = SimpleNamespace(
-            db=self.db, get_cog=lambda name: clubs if name == "ClubOverview" else None,
+            db=self.db, get_cog=lambda name: {"ClubOverview": clubs, "Verification": self.cog}.get(name),
             get_guild=lambda gid: self.guild, get_channel=self.guild.get_channel,
             add_dynamic_items=lambda *a: None,
         )
@@ -279,13 +282,12 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         old, new = FakeMember(1, self.guild), FakeMember(2, self.guild)
         self.api.players["#2PP"] = profile()
         await self.verify(old)
-        view = await self.verify(new)
+        with mock.patch.object(mod, "pick_icon", return_value=28000020):
+            view = await self.verify(new)
         self.assertIn("linked to someone else", text_of(view))
         self.assertEqual(self.cog.links["#2PP"].user_id, 1)
 
         i = self.interaction(new)
-        with mock.patch.object(mod, "pick_icon", return_value=28000020):
-            view = await self.verify(new)
         await button(view, "Check").callback(i)
         shown = i.edit_original_response.await_args.kwargs["view"]
         self.assertIn("hasn't changed yet", text_of(shown))
@@ -301,6 +303,59 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(ac.VERIFIED_ROLE, new.role_ids)
         self.assertEqual(old.role_ids, set())
         self.assertIn("moved from <@1>", text_of(self.guild.log.send.await_args.kwargs["view"]))
+
+    async def start_check(self, member) -> int:
+        """Ask for an account that needs proof; the icon it wants."""
+        self.api.players["#2PP"] = profile(club=C1)
+        self.in_club(C1, "#2PP", role="president")
+        self.assertIn("is a club president", text_of(await self.verify(member)))
+        return self.cog._checks[member.id]["icon"]
+
+    async def test_check_survives_losing_the_message(self) -> None:
+        m = FakeMember(1, self.guild)
+        icon = await self.start_check(m)
+        for _ in range(5):  # starting over keeps asking for the same icon
+            await self.verify(m)
+            self.assertEqual(self.cog._checks[1]["icon"], icon)
+
+        i = self.interaction(m)  # Verify on the panel, before changing it
+        await PanelButton("verify").callback(i)
+        i.response.send_modal.assert_not_awaited()
+        self.assertIn("hasn't changed yet", text_of(i.followup.send.await_args.kwargs["view"]))
+        self.assertEqual(self.cog.links, {})
+
+        again = Verification(self.bot)  # a restart in between
+        await again.cog_load()
+        self.cog = again
+        self.api.players["#2PP"] = profile(club=C1, icon=icon)
+        i = self.interaction(m)
+        await PanelButton("verify").callback(i)
+        self.assertIn("New roles", text_of(i.followup.send.await_args.kwargs["view"]))
+        self.assertEqual((again.links["#2PP"].user_id, again.links["#2PP"].source), (1, "proof"))
+        self.assertEqual((again._checks, await self.db.kv_get(mod.CHECKS_KEY)), ({}, "{}"))
+
+        i = self.interaction(m)  # done, so Verify asks for a tag again
+        await PanelButton("verify").callback(i)
+        i.response.send_modal.assert_awaited_once()
+
+    async def test_typing_the_tag_again_finishes_the_check(self) -> None:
+        m = FakeMember(1, self.guild)
+        self.api.players["#2PP"] = profile(club=C1, icon=await self.start_check(m))
+        self.assertIn("New roles", text_of(await self.verify(m)))
+        self.assertEqual(self.cog.links["#2PP"].source, "proof")
+
+    async def test_check_belongs_to_one_member_and_runs_out(self) -> None:
+        m, other = FakeMember(1, self.guild), FakeMember(2, self.guild)
+        icon = await self.start_check(m)
+        self.api.players["#2PP"] = profile(club=C1, icon=icon)
+        self.assertIn("press **Check**", text_of(await self.verify(other)))  # m's icon doesn't count for them
+        self.assertNotEqual(self.cog._checks[2]["icon"], icon)
+        self.assertEqual(self.cog.links, {})
+        self.cog._checks[1]["until"] = time.time() - 1
+        i = self.interaction(m)
+        await PanelButton("check").callback(i)
+        self.assertIn("ran out", text_of(i.edit_original_response.await_args.kwargs["view"]))
+        self.assertEqual(self.cog.links, {})
 
     async def test_leaders_and_strict_mode_need_proof(self) -> None:
         m = FakeMember(1, self.guild)
@@ -469,6 +524,9 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         for i in items:
             match = PanelButton.__discord_ui_compiled_template__.fullmatch(i.item.custom_id)
             self.assertEqual((await PanelButton.from_custom_id(None, None, match)).action, i.action)
+        check = {"tag": "#2PP", "name": "swat", "icon": 28000020, "reason": "x", "until": 1.0}
+        on_check = [i for i in Verification.proof_view(check).walk_children() if isinstance(i, PanelButton)]
+        self.assertEqual([i.action for i in on_check], ["check", "other"])
 
     async def test_modal_payload(self) -> None:
         data = mod.TagModal(None).to_dict()
