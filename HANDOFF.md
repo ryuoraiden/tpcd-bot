@@ -96,13 +96,23 @@ Staff-gated: create/start/report/cancel/(register is open, unregister captain-or
 - Weekly XP is counted and imported but there's no weekly leaderboard or `weekly winners` reset yet. That's next. Not copied from Amari: voice XP, per-channel multipliers, no-XP channels (the API doesn't expose TPCD's settings).
 - Switching over: run `/xp import` right before kicking Amari, then `/xp levelups` to turn on our messages.
 
+### Verification (2026-12-28, replaces BrawlTools' verification)
+
+- `bot/accounts.py` (pure: role ids, which roles and nickname a set of accounts should give, the BrawlTools log parser, proof icons), `bot/cogs/verification.py`, table `bs_accounts` (one row per tag, a member can have up to 3). Settings in `kv` under `verification`: `{"sync", "proof"}`. Sync is off until staff turn it on.
+- The rules were checked against BrawlTools' last sync: trophy role = current trophies, ranked role = `highestRanked` (44 of 45 sampled members; the current `ranked` matched 1), position role = in-game role, one trophy and one ranked role at a time. On a dry run at least 122 of 149 imported members already had exactly the roles and nickname the bot would give.
+- `club_overview` dispatches `clubs_refreshed` after every check. Club, position and trophies come from the club snapshots and ranked from the profiles the ranked refresh reads anyway (`ClubOverview.profiles`), so only linked members outside our clubs cost requests: one profile each per 20 hours, at most 5 per check.
+- When someone disappears from a club's member list, their own profile has to agree before the club role goes, so a bad API response can't strip people. @Club Member follows through `club_sync`.
+- `nick_name` on an account is the in-game name the nickname was made from. That's how a rename in the game is told apart from a nickname the member chose.
+- Proof: switch to a random icon from `PROOF_ICONS` (early trophy road icons, so every established account owns them; from the game's `player_thumbnails.csv`). Images are at `cdn.brawltools.net/player-icons/{id}.png`. A proven claim moves the account from whoever had it.
+- `/verification import` reads #verify-log, where BrawlTools logged every link, and trusts only messages by BrawlTools itself. It covers about 150 of the 175 verified members; the rest have to verify again (`/verification status` lists them).
+
 ### BrawlTools replacement roadmap
 
 The BrawlTools Discord bot shut down in December 2026. Their API stays up. The bot was closed source, but its command docs are archived: `web.archive.org/web/2026/https://docs.brawltools.net/books/commands`.
 
 1. [x] Club overview
 2. [x] Club logs
-3. [ ] Verification: link a Brawl Stars account, get club/trophy/verified roles, nickname `TPCD(number) | in-game name`. BrawlTools had a verify panel (Verify / Accounts / Update), `/verify`, `/update`, `/accounts`, `/find`, staff `/tag set` and `/unverify`, and a role resync every 22h
+3. [x] Verification
 4. [ ] Blacklist: alert staff when a listed player joins a club (needs club logs)
 
 ### Club Member sync (2026-07-19)

@@ -363,6 +363,8 @@ class ClubOverview(commands.Cog):
         self.api: BrawlToolsClient | None = None
         self._snapshots: dict[str, tuple[dict, float]] = {}
         self._ranked: dict[str, tuple[int | None, float]] = {}
+        # Full profiles from the ranked refresh, for the verification cog to use up.
+        self.profiles: dict[str, dict] = {}
         # Posting and the background edit must not touch the message together.
         self._message_lock = asyncio.Lock()
 
@@ -386,6 +388,9 @@ class ClubOverview(commands.Cog):
     def fetched_at(self, tag: str) -> float:
         return self._snapshots[tag][1]
 
+    def snapshots(self) -> dict[str, tuple[dict, float]]:
+        return self._snapshots
+
     def summaries(self) -> list[ClubSummary]:
         ranked = self.ranked_map()
         return [summarize(t, self._snapshots[t][0], ranked) for t in CLUB_TAGS if t in self._snapshots]
@@ -408,6 +413,7 @@ class ClubOverview(commands.Cog):
                 self.bot.dispatch("club_changes", changes)
             if new_day:
                 self.bot.dispatch("club_new_day", new_day)
+            self.bot.dispatch("clubs_refreshed")
         except Exception:
             log.exception("Club overview refresh failed")
 
@@ -539,6 +545,7 @@ class ClubOverview(commands.Cog):
 
     async def _refresh_ranked(self) -> int:
         now = time.time()
+        self.profiles.clear()
         tags = [m["tag"] for data, _ in self._snapshots.values() for m in data["members"]]
         missing = [t for t in tags if t not in self._ranked]
         stale = sorted(
@@ -556,7 +563,9 @@ class ClubOverview(commands.Cog):
         done = failures = 0
         for tag in (missing + stale)[:budget]:
             try:
-                ranked = (await self.api.player(tag)).get("ranked")
+                profile = await self.api.player(tag)
+                ranked = profile.get("ranked")
+                self.profiles[tag] = profile
             except ApiError as e:
                 if e.status == 404:
                     ranked = None  # remember it, so it isn't retried every cycle

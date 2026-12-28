@@ -14,6 +14,8 @@ Custom bot for the TPCD (Teamer Pest Control Department) Discord server.
 
 **Club overview.** One live message showing all seven TPCD clubs: trophies, entry requirement, open spots, who's online, staff, ranked range and Mega Pig wins, plus a menu to open any club's full roster. Edits itself every 10 minutes (30 without an API key).
 
+**Verification.** Replaces BrawlTools' verification: members link their Brawl Stars account from a panel or with `/verify` and get their club, position, trophy and ranked roles, plus the nickname `TPCD² | name`. Everything follows the game after every club check. A tag is enough to link, unless the account is already linked to someone else or belongs to a club's president or vice president; then the player has to switch to a given profile icon first. Members who haven't linked an account are never touched.
+
 **Levels.** Replaces AmariBot and works the same way, so nobody loses progress: 1 XP per message with an 8 second cooldown, Amari's level curve, and the same stacking level roles (Novice at 1 up to Celestial at 25). `/rank` shows a level card, `/leaderboard normal` ranks everyone with paging, and staff can copy everyone's XP over from Amari's leaderboard. Level-up messages use TPCD's own texts for reward levels.
 
 **Club logs.** Posts who joined, left, got promoted or demoted, and when a club changes its requirement, type, name or description. Moves between TPCD clubs are linked ("joined from TPCD²"), leavers show how long they stayed, and every message shows the new member count. All clubs can share one channel or each get their own. Every Monday at 12 AM each logged club also gets its weekly trophy progression: every member ranked by trophies gained, with the ones who gained nothing listed separately.
@@ -105,6 +107,23 @@ All gated to Captain / 1st Commander / Manager (or anyone with Manage Server), r
 | `/club progress <club> [period]` | Staff: trophies each member gained today, this week or this month (only you see it) |
 
 Club data comes from the [BrawlTools API](https://brawltools.net/docs). It works without a key (clubs checked every 30 minutes), but a free one in `BRAWLTOOLS_API_KEY` checks every 10 minutes and keeps ranked tiers fresher. Game icons in `bot/data/assets/emojis` belong to Supercell and are used under its [Fan Content Policy](https://supercell.com/en/fan-content-policy/); this project is not affiliated with Supercell.
+
+### Verification commands
+
+| Command | What it does |
+|---|---|
+| `/verify [tag]` | Link a Brawl Stars account (up to 3 each) |
+| `/update [member]` | Update your roles and nickname now. Staff can update someone else |
+| `/accounts` | See or unlink your accounts |
+| `/find [member] [tag]` | See a member's accounts, or who has a tag |
+| `/verification panel [channel]` | Staff: post the message with the Verify, My accounts and Update roles buttons |
+| `/verification import` | Staff: bring over everyone who verified with BrawlTools, read from the verify log. Changes nobody's roles |
+| `/verification sync <on>` | Staff: automatic updates on or off. Turning them on first shows what would change |
+| `/verification link <member> <tag>` / `unlink <tag>` | Staff: link or unlink an account yourself |
+| `/verification proof <who>` | Staff: ask for the profile icon check only when it matters (default) or from everyone |
+| `/verification status` | Staff: how many are linked, and who still has to verify again |
+
+The trophy role follows current trophies and the ranked role the best rank ever reached. Automatic updates keep a nickname someone chose themselves and only correct its club prefix; `/verify` and `/update` set it to the in-game name. The bot can't rename the server owner or anyone whose role is above its own.
 
 ### Level commands
 

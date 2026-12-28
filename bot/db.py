@@ -150,6 +150,20 @@ CREATE TABLE IF NOT EXISTS club_events (
 );
 CREATE INDEX IF NOT EXISTS idx_club_events_player
     ON club_events(player_tag, kind, at);
+CREATE TABLE IF NOT EXISTS bs_accounts (
+    tag        TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL,
+    name       TEXT NOT NULL DEFAULT '',
+    nick_name  TEXT NOT NULL DEFAULT '',
+    trophies   INTEGER NOT NULL DEFAULT 0,
+    ranked     INTEGER,
+    club       TEXT NOT NULL DEFAULT '',
+    position   TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT 'verify',
+    linked_at  REAL NOT NULL DEFAULT 0,
+    checked_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_bs_accounts_user ON bs_accounts (user_id);
 CREATE TABLE IF NOT EXISTS levels (
     user_id     INTEGER PRIMARY KEY,
     xp          INTEGER NOT NULL DEFAULT 0,
@@ -309,6 +323,26 @@ class Database:
 
     async def prune_member_trophies(self, before: str) -> None:
         await self.conn.execute("DELETE FROM member_trophies WHERE day < ?", (before,))
+        await self.conn.commit()
+
+    # -- linked Brawl Stars accounts ----------------------------------------
+
+    async def save_accounts(self, rows: list[dict[str, Any]]) -> None:
+        """Insert or replace linked accounts; a tag belongs to one member."""
+        await self.conn.executemany(
+            "INSERT OR REPLACE INTO bs_accounts (tag, user_id, name, nick_name, trophies, ranked, club, "
+            "position, source, linked_at, checked_at) VALUES (:tag, :user_id, :name, :nick_name, :trophies, :ranked, :club, "
+            ":position, :source, :linked_at, :checked_at)",
+            rows,
+        )
+        await self.conn.commit()
+
+    async def accounts(self) -> list[dict[str, Any]]:
+        async with self.conn.execute("SELECT * FROM bs_accounts ORDER BY linked_at, tag") as cur:
+            return [dict(row) for row in await cur.fetchall()]
+
+    async def delete_account(self, tag: str) -> None:
+        await self.conn.execute("DELETE FROM bs_accounts WHERE tag = ?", (tag,))
         await self.conn.commit()
 
     # -- levels -----------------------------------------------------------
