@@ -692,6 +692,14 @@ class Verification(commands.Cog):
 
     # -- moving over from BrawlTools ---------------------------------------------
 
+    @staticmethod
+    def _log_text(message: discord.Message) -> str:
+        """Everything a log message says. BrawlTools split it over title and description."""
+        parts = [message.content]
+        for e in message.embeds:
+            parts += [e.title, e.description, *(f"{f.name}\n{f.value}" for f in e.fields)]
+        return "\n".join(p for p in parts if p)
+
     def unlinked(self, guild: discord.Guild) -> list[discord.Member]:
         role = guild.get_role(VERIFIED_ROLE)
         linked = {a.user_id for a in self.links.values()}
@@ -700,7 +708,8 @@ class Verification(commands.Cog):
     @staticmethod
     def _people(members: list, limit: int = 30) -> str:
         rest = f" and {len(members) - limit} more" if len(members) > limit else ""
-        return ", ".join(m.mention for m in members[:limit]) + rest
+        # Names, not mentions: Discord shows those as @unknown-user for anyone the reader hasn't seen lately.
+        return ", ".join(discord.utils.escape_markdown(m.display_name) for m in members[:limit]) + rest
 
     def preview(self, guild: discord.Guild) -> discord.ui.LayoutView:
         """What turning automatic updates on would change, before it does."""
@@ -755,14 +764,18 @@ class Verification(commands.Cog):
         try:
             async for m in channel.history(limit=None, oldest_first=True):
                 if m.author.id == BRAWLTOOLS_BOT_ID:  # nobody else gets to write links
-                    text = "\n".join([m.content, *(e.description or "" for e in m.embeds)])
-                    entries.append((text, m.created_at.timestamp()))
+                    entries.append((self._log_text(m), m.created_at.timestamp()))
         except (discord.HTTPException, AttributeError):
             await interaction.followup.send("I can't read the verify log channel, so nothing was imported.",
                                             ephemeral=True)
             return
+        found = read_verify_log(entries)
+        if not found:
+            await interaction.followup.send(f"I read {len(entries)} BrawlTools messages in {channel.mention} but found "
+                                            "no linked accounts in them, so nothing was imported.", ephemeral=True)
+            return
         todo = []
-        for tag, (uid, name, at) in read_verify_log(entries).items():
+        for tag, (uid, name, at) in found.items():
             member = guild.get_member(uid)
             if tag not in self.links and member and member.get_role(VERIFIED_ROLE):
                 todo.append(Account(tag, uid, name=name, nick_name=name, source="brawltools", linked_at=at))

@@ -104,7 +104,7 @@ Staff-gated: create/start/report/cancel/(register is open, unregister captain-or
 - When someone disappears from a club's member list, their own profile has to agree before the club role goes, so a bad API response can't strip people. @Club Member follows through `club_sync`.
 - `nick_name` on an account is the in-game name the nickname was made from. That's how a rename in the game is told apart from a nickname the member chose.
 - Proof: switch to a random icon from `PROOF_ICONS` (early trophy road icons, so every established account owns them; from the game's `player_thumbnails.csv`). Images are at `cdn.brawltools.net/player-icons/{id}.png`. A proven claim moves the account from whoever had it.
-- `/verification import` reads #verify-log, where BrawlTools logged every link, and trusts only messages by BrawlTools itself. It covers about 150 of the 175 verified members; the rest have to verify again (`/verification status` lists them).
+- `/verification import` reads #verify-log, where BrawlTools logged every link, and trusts only messages by BrawlTools itself. "Verification completed." is in the embed's title and the link in its description, so both have to be read. It covers about 150 of the 175 verified members; the rest have to verify again (`/verification status` lists them).
 
 ### BrawlTools replacement roadmap
 

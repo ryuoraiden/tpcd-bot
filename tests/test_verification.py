@@ -347,7 +347,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(R2, linked.role_ids)
 
         view = self.cog.preview(self.guild)
-        self.assertIn("give **1** members a club role: <@1>", text_of(view))
+        self.assertIn("give **1** members a club role: TPCD² \\| swat", text_of(view))
         self.assertIn("take a club role from **1**", text_of(view))
         await button(view, "Turn on").callback(self.interaction(linked))
         self.assertTrue(self.cog.settings["sync"])
@@ -423,11 +423,12 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         FakeMember(2, self.guild, roles=[ac.VERIFIED_ROLE])  # not in the log
         FakeMember(3, self.guild)  # in the log, but no longer verified
         FakeMember(4, self.guild, roles=[ac.VERIFIED_ROLE])  # account deleted
-        line = "Verification completed.\nSuccessfully linked the Brawl Stars account [old name](https://x/p/{}) to <@!{}>'s"
+        line = "Successfully linked the Brawl Stars account [old name](https://x/p/{}) to <@!{}>'s Discord account."
 
         def msg(uid: int, tag: str, author: int = ac.BRAWLTOOLS_BOT_ID):
             return SimpleNamespace(author=SimpleNamespace(id=author), content="", created_at=discord.utils.utcnow(),
-                                   embeds=[SimpleNamespace(description=line.format(tag, uid))])
+                                   embeds=[discord.Embed(title="Verification completed.",  # how BrawlTools sent it
+                                                         description=line.format(tag, uid))])
 
         async def history(**_):
             for m in (msg(1, "2PP"), msg(3, "2LL"), msg(4, "2GG"), msg(2, "2QQ", author=5)):  # the last is a fake
@@ -445,6 +446,20 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("**2 members have to verify again**", text)
         self.assertEqual(self.guild.people[1].nick, "old name")  # nothing changed yet
         self.assertIn("fix **1** nicknames", text_of(i.followup.send.await_args.kwargs["view"]))
+        self.assertIn("in the log: user2, user4", text)
+
+    async def test_import_says_so_when_the_log_has_no_links(self) -> None:
+        FakeMember(1, self.guild, roles=[ac.VERIFIED_ROLE])
+
+        async def history(**_):
+            yield SimpleNamespace(author=SimpleNamespace(id=ac.BRAWLTOOLS_BOT_ID), content="",
+                                  created_at=discord.utils.utcnow(), embeds=[discord.Embed(title="Sync completed.")])
+
+        self.guild.log.history, self.guild.log.mention = history, "#verify-log"
+        i = self.interaction(self.guild.people[1])
+        await Verification.import_.callback(self.cog, i)
+        self.assertIn("I read 1 BrawlTools messages", i.followup.send.await_args.args[0])
+        i.edit_original_response.assert_not_awaited()
 
 
 class PanelTests(unittest.IsolatedAsyncioTestCase):
