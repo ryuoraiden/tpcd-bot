@@ -399,6 +399,17 @@ class Database:
         await self.conn.execute("UPDATE levels SET weekly_xp = 0 WHERE weekly_xp <> 0")
         await self.conn.commit()
 
+    async def weekly_tops(self) -> dict[str, set[int]]:
+        """Who had the most XP in each finished week."""
+        tops: dict[str, set[int]] = {}
+        async with self.conn.execute(
+            "SELECT week, user_id FROM weekly_results r "
+            "WHERE xp = (SELECT MAX(xp) FROM weekly_results WHERE week = r.week)"
+        ) as cur:
+            for row in await cur.fetchall():
+                tops.setdefault(row["week"], set()).add(row["user_id"])
+        return tops
+
     async def week_results(self, week: str) -> list[aiosqlite.Row]:
         """A finished week's rows, shaped like the levels table."""
         async with self.conn.execute(

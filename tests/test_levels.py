@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +17,7 @@ from bot.cogs.levels import PAGE_SIZE, LeaderboardView, Levels, PageButton, Winn
 from bot.config import config
 from bot.db import Database
 from bot.rank_card import RankCard, _font, drawable, render_rank_card
+from bot.winners_card import Winner, render_winners_card
 
 GUILD = lv.TPCD_GUILD_ID
 AMARI_REWARD_XP = {1: 35, 3: 115, 5: 355, 7: 755, 10: 1655, 15: 3955, 20: 7255, 25: 11555}
@@ -239,7 +240,8 @@ class WeeklyTests(CogSetup):
         self.now = at(2026, 12, 30, 12)  # a Wednesday
         self.members = [member(i) for i in range(1, 9)] + [member(50, bot=True)]
         for m in self.members:
-            m.display_avatar = SimpleNamespace(url="https://cdn.example/a.png")
+            avatar = SimpleNamespace(read=mock.AsyncMock(return_value=b"not an image"))
+            m.display_avatar, m.display_name = SimpleNamespace(replace=lambda avatar=avatar, **_: avatar), f"TPCD² | P{m.id}"
         self.guild.members, self.guild.name, self.guild.icon = self.members, "TPCD", None
         self.guild.me = "bot"
         self.guild.get_member = lambda uid: next((m for m in self.members if m.id == uid), None)
@@ -274,18 +276,57 @@ class WeeklyTests(CogSetup):
         self.levels_channel.send.assert_awaited_once()
         sent = self.levels_channel.send.await_args.kwargs
         text = text_of(sent["view"])
-        self.assertIn("🥇 <@1>\n-# **9** XP", text)
-        self.assertIn("covers more than one week", text)  # carried over from Amari
+        self.assertIn("## 🏆 <@1> wins the week!\n**9** XP, 4 more than second place.\nWell played <@2>!", text)
         self.assertNotIn("<@3>", text)
+        self.assertEqual([f.filename for f in sent["files"]], ["winners.png"])
+        self.assertIn("attachment://winners.png", str(sent["view"].to_components()))
         self.assertIn("2 members earned 14 XP", text)
         mentions = sent["allowed_mentions"]
         self.assertEqual(([u.id for u in mentions.users], mentions.everyone, mentions.roles), ([1, 2], False, False))
 
         self.now = at(2027, 1, 11, 0, 5)
-        await self.tick()
+        with mock.patch.object(cog_mod, "render_winners_card", wraps=cog_mod.render_winners_card) as draw:
+            await self.tick()
+        winners, when = draw.call_args.args
+        self.assertEqual((winners[0].name, winners[0].xp, when), ("P3", 1, "4 January to 10 January"))
         text = text_of(self.levels_channel.send.await_args.kwargs["view"])
-        self.assertIn("4 January to 10 January", text)
+        self.assertIn("<@3> wins the week!\n**1** XP.", text)
         self.assertIn("1 member earned 1 XP", text)
+
+    async def test_streaks_and_a_broken_image(self) -> None:
+        self.cog.week["first"] = False
+        for monday, xp in ((4, {1: 5}), (11, {1: 5, 2: 5}), (18, {1: 3, 2: 9}), (25, {2: 4, 1: 1})):
+            for uid, amount in xp.items():
+                await self.db.add_xp(uid, amount, "x", 0)
+            self.now = at(2027, 1, monday, 0, 1)
+            broken = mock.patch.object(cog_mod, "render_winners_card", side_effect=OSError("no font"))
+            with broken if monday == 25 else mock.patch.object(cog_mod, "render_winners_card", return_value="x.png"), \
+                    mock.patch.object(discord, "File"):
+                if monday == 25:
+                    with self.assertLogs("bot.cogs.levels", "ERROR"):
+                        await self.tick()
+                else:
+                    await self.tick()
+        texts = [text_of(c.kwargs["view"]) for c in self.levels_channel.send.await_args_list]
+        self.assertNotIn("in a row", texts[0])
+        self.assertIn("<@1> and <@2> share first place!\n**5** XP each", texts[1])
+        self.assertIn("<@2> wins the week!\n**9** XP, 6 more than second place. That's **2 weeks in a row!**", texts[2])
+        self.assertIn("**3 weeks in a row!**", texts[3])
+        self.assertIn("🥇 <@2>\u2003**4** XP\n🥈 <@1>", texts[3])  # no image, so the places are in the text
+        self.assertEqual(self.levels_channel.send.await_args.kwargs["files"], [])
+
+    async def test_winners_preview_changes_nothing(self) -> None:
+        i = SimpleNamespace(guild=self.guild, response=SimpleNamespace(defer=mock.AsyncMock()),
+                            followup=SimpleNamespace(send=mock.AsyncMock()))
+        await Levels.xp_winners.callback(self.cog, i)
+        self.assertIn("Nobody has earned XP", i.followup.send.await_args.args[0])
+        await self.db.add_xp(1, 4, "x", 0)
+        await Levels.xp_winners.callback(self.cog, i)
+        sent = i.followup.send.await_args.kwargs
+        self.assertTrue(sent["ephemeral"])
+        self.assertFalse(sent["allowed_mentions"].users)
+        self.assertEqual(await self.weekly(), {1: 4})
+        self.assertIsNone(self.cog.week["closed"])
 
     async def test_quiet_week_posts_nothing(self) -> None:
         await self.db.import_xp([(77, 900, 9, "left the server"), (50, 90, 9, "a bot")], 0)
@@ -381,8 +422,12 @@ class WeeklyTests(CogSetup):
         self.assertEqual(places(9, 9, 7, 7, 6), [1, 1, 3, 3])
         self.assertEqual(places(9, 8, 8, 7), [1, 2, 2])
         self.assertEqual(places(), [])
-        view = WinnersView(self.guild, [row(i, 50, 1) for i in range(1, 60)], date(2026, 12, 28))
+        crowd = [row(10**18 + i, 50, 1) for i in range(1, 60)]
+        view = WinnersView(crowd)
         self.assertEqual(len(view.winners), cog_mod.WINNERS_SHOWN)
+        for places in ([1], [1, 1], [1, 1, 1, 4, 5], [1, 2, 3, 4, 5, 5, 5, 5]):
+            card = render_winners_card([Winner(p, "🔥" if p == 4 else "x" * 40, None, 10**6, 99) for p in places], "x")
+            self.assertEqual(Image.open(card).size[0], 1100)
 
 
 def walk(view) -> list:

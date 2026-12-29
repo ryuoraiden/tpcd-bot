@@ -5,7 +5,7 @@ Works like Amari so nothing changes for members: 1 XP per message with an
 /xp import copies everyone's XP from Amari's public leaderboard, so the
 switch keeps every level. Run it again right before Amari is removed.
 
-Weeks run Monday 12 AM to Monday 12 AM: the top 3 get posted and the weekly
+Weeks run Monday 12 AM to Monday 12 AM: the top 5 get posted and the weekly
 board starts again from 0 (with Amari, staff did that by hand).
 """
 from __future__ import annotations
@@ -23,6 +23,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from ..accounts import without_club
 from ..checks import staff_only
 from ..clubs import day_start, period_start, report_day
 from ..config import config
@@ -43,6 +44,7 @@ from ..levels import (
     xp_for_level,
 )
 from ..rank_card import GOLD, RankCard, render_rank_card
+from ..winners_card import Winner, render_winners_card
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +56,8 @@ ANNOUNCE_KEY = "level_announcements"  # {"where": "off" | "here" | "channel", "c
 # {"start": Monday of the running week, "first": still the count carried over from Amari,
 #  "closed": a finished week whose winners aren't posted yet, "on": bool, "channel": id}
 WEEK_KEY = "weekly_xp"
-WINNERS_SHOWN = 10  # only matters when a lot of people tie
+WINNER_PLACES = 5  # 8 to 15 members earn XP in a normal week, so a top 10 would be nearly everyone
+WINNERS_SHOWN = 8  # only matters when a lot of people tie
 ANNOUNCE_WHERE = {"off": "Off", "here": "Where they chat", "channel": "One channel"}
 XP_TYPES = (discord.MessageType.default, discord.MessageType.reply)
 AMARI_API = "https://amaribot.com/api/leaderboard"
@@ -168,29 +171,51 @@ class LeaderboardView(discord.ui.LayoutView):
         self.add_item(box)
 
 
-class WinnersView(discord.ui.LayoutView):
-    """Last week's top 3, posted every Monday."""
+async def _face(member: discord.Member | None) -> bytes | None:
+    try:
+        return await member.display_avatar.replace(size=256, format="png").read() if member else None
+    except discord.HTTPException:
+        return None
 
-    def __init__(self, guild: discord.Guild, board: list, week: date, *, first: bool = False) -> None:
+
+def _names(ids: list[int]) -> str:
+    people = [f"<@{i}>" for i in ids]
+    return " and ".join(filter(None, [", ".join(people[:-1]), people[-1]]))
+
+
+class WinnersView(discord.ui.LayoutView):
+    """Last week's winners, posted every Monday. The image has the numbers,
+    the text has the pings."""
+
+    def __init__(self, board: list, *, streak: int = 1, image: str | None = None) -> None:
         super().__init__(timeout=None)
-        end = week + timedelta(days=6)
-        lines = ["### 🏆 Weekly winners"]
-        lines.append("-# The first count, so it covers more than one week" if first else
-                     f"-# {week.day} {week:%B} to {end.day} {end:%B}")
-        self.winners = []
-        for place, r in podium(board)[:WINNERS_SHOWN]:
-            self.winners.append(r["user_id"])
-            lines.append(f"{MEDALS[place - 1]} <@{r['user_id']}>\n"
-                         f"-# **{r['weekly_xp']:,}** XP{GAP}Level **{level_for_xp(r['xp'])}**")
+        top = podium(board, places=WINNER_PLACES)[:WINNERS_SHOWN]
+        self.winners = [r["user_id"] for _, r in top]
+        first = [r["user_id"] for place, r in top if place == 1]
+        best = top[0][1]["weekly_xp"]
+        if len(first) > 1:
+            lines = [f"## 🏆 {_names(first)} share first place!", f"**{best:,}** XP each."]
+        else:
+            lines = [f"## 🏆 {_names(first)} wins the week!", f"**{best:,}** XP"]
+            if len(top) > 1:
+                lines[1] += f", {best - top[1][1]['weekly_xp']:,} more than second place"
+            lines[1] += f". That's **{streak} weeks in a row!**" if streak > 1 else "."
+        if rest := self.winners[len(first):]:
+            lines.append(f"Well played {_names(rest)}!")
+        box = discord.ui.Container(accent_color=ACCENT)
+        box.add_item(discord.ui.TextDisplay("\n".join(lines)))
+        if image:
+            box.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(image, description="Weekly winners podium")))
+        else:
+            box.add_item(discord.ui.TextDisplay("\n".join(
+                f"{MEDALS[place - 1] if place <= len(MEDALS) else f'**#{place}**'} <@{r['user_id']}>{GAP}"
+                f"**{r['weekly_xp']:,}** XP" for place, r in top)))
         total = sum(r["weekly_xp"] for r in board)
         who = "1 member" if len(board) == 1 else f"{len(board):,} members"
-        top = guild.get_member(self.winners[0])
-        box = discord.ui.Container(accent_color=ACCENT)
-        box.add_item(discord.ui.Section("\n".join(lines), accessory=discord.ui.Thumbnail(top.display_avatar.url))
-                     if top else discord.ui.TextDisplay("\n".join(lines)))
-        box.add_item(discord.ui.Separator())
         box.add_item(discord.ui.TextDisplay(
-            f"-# {who} earned {total:,} XP. Everyone starts from 0 again, see /leaderboard weekly"))
+            f"-# {who} earned {total:,} XP. Everyone is back at 0, next winners <t:{_next_reset()}:R>"))
+        # Nobody owns this message, so everyone who clicks gets their own copy of the board.
+        box.add_item(discord.ui.ActionRow(PageButton(0, 0, weekly=True, emoji="📊", label="This week's board")))
         self.add_item(box)
 
 
@@ -290,10 +315,10 @@ class Levels(commands.Cog):
         if board and self.week["on"] and channel is None:
             log.warning("The weekly winners channel is gone, nothing was posted")
         elif board and self.week["on"]:
-            view = WinnersView(guild, board, week, first=self.week.get("closed_first", False))
+            view, files = await self.winners_post(guild, board, week, first=self.week.get("closed_first", False))
             users = [discord.Object(uid) for uid in view.winners]
             try:
-                await channel.send(view=view, allowed_mentions=discord.AllowedMentions(
+                await channel.send(view=view, files=files, allowed_mentions=discord.AllowedMentions(
                     everyone=False, roles=False, users=users))
             except discord.HTTPException as e:
                 late = time.time() - day_start(date.fromisoformat(self.week["start"]), config.tz) > 86400
@@ -301,6 +326,28 @@ class Levels(commands.Cog):
                 if not late and not isinstance(e, (discord.Forbidden, discord.NotFound)):
                     return
         await self._save_week({**self.week, "closed": None})
+
+    async def winners_post(self, guild: discord.Guild, board: list, week: date, *,
+                           first: bool = False) -> tuple[WinnersView, list[discord.File]]:
+        end = week + timedelta(days=6)
+        when = ("First count, so more than one week" if first else
+                f"{week.day} {week:%B} to {end.day} {end:%B}")
+        top = podium(board, places=WINNER_PLACES)[:WINNERS_SHOWN]
+        tops, streak = await self.bot.db.weekly_tops(), 1
+        while top[0][1]["user_id"] in tops.get((week - timedelta(days=7 * streak)).isoformat(), ()):
+            streak += 1
+        try:
+            people = [guild.get_member(r["user_id"]) for _, r in top]
+            faces = await asyncio.gather(*(_face(m) for m in people))
+            image = await asyncio.to_thread(render_winners_card, [
+                Winner(place, without_club(m.display_name) if m else "?", face, r["weekly_xp"], level_for_xp(r["xp"]))
+                for (place, r), m, face in zip(top, people, faces)
+            ], when)
+        except Exception:  # a plain post beats no post
+            log.exception("Couldn't draw the weekly winners")
+            return WinnersView(board, streak=streak), []
+        return (WinnersView(board, streak=streak, image="attachment://winners.png"),
+                [discord.File(image, filename="winners.png")])
 
     # -- earning XP --------------------------------------------------------
 
@@ -391,12 +438,8 @@ class Levels(commands.Cog):
         role = member.guild.get_role(rid) if (rid := top_reward(level)) else None
         first = _rgb(role.colour) if role else None
         second = (_rgb(role.secondary_colour) if role else None) or first
-        try:
-            avatar = await member.display_avatar.replace(size=256, format="png").read()
-        except discord.HTTPException:
-            avatar = None
         return RankCard(
-            name=member.display_name, avatar=avatar, level=level, xp=xp,
+            name=member.display_name, avatar=await _face(member), level=level, xp=xp,
             level_start=xp_for_level(level), level_end=xp_for_level(level + 1),
             server_rank=place(server), weekly_rank=place(week), weekly_xp=weekly,
             role_name=role.name if role else None, colors=(first or GOLD, second or GOLD),
@@ -502,7 +545,7 @@ class Levels(commands.Cog):
         await interaction.response.send_message(text, ephemeral=True)
 
     @xp.command(name="weekly", description="Turn the Monday post with the weekly winners on or off")
-    @app_commands.describe(on="Post the top 3 every Monday at 12 AM. The weekly board resets either way",
+    @app_commands.describe(on="Post the top 5 every Monday at 12 AM. The weekly board resets either way",
                            channel="Where to post them (leave empty to keep the current channel)")
     @staff_only()
     async def xp_weekly(self, interaction: discord.Interaction, on: bool,
@@ -519,6 +562,19 @@ class Levels(commands.Cog):
         await interaction.response.send_message(
             f"The weekly winners get posted in {target.mention}. Next time: {when}." if on else
             f"The weekly winners won't be posted. The weekly board still resets {when}.", ephemeral=True)
+
+    @xp.command(name="winners", description="See what the weekly winners post would look like right now")
+    @staff_only()
+    async def xp_winners(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        board = await self.board(interaction.guild, "weekly_xp")
+        if not board:
+            await interaction.followup.send("Nobody has earned XP this week yet.", ephemeral=True)
+            return
+        view, files = await self.winners_post(interaction.guild, board, date.fromisoformat(self.week["start"]),
+                                              first=self.week["first"])
+        await interaction.followup.send(view=view, files=files, ephemeral=True,
+                                        allowed_mentions=discord.AllowedMentions.none())
 
     @xp.command(name="preview", description="See what the level-up message looks like at a level")
     @app_commands.describe(level="The level to preview")

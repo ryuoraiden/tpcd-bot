@@ -16,7 +16,7 @@ Custom bot for the TPCD (Teamer Pest Control Department) Discord server.
 
 **Verification.** Replaces BrawlTools' verification: members link their Brawl Stars account from a panel or with `/verify` and get their club, position, trophy and ranked roles, plus the nickname `TPCD² | name`. Everything follows the game after every club check. A tag is enough to link, unless the account is already linked to someone else or belongs to a club's president or vice president; then the player has to switch to a given profile icon first. The bot remembers that check for an hour, so if Discord drops the message while they're in the game, pressing Verify again carries on with the same icon. Members who haven't linked an account are never touched.
 
-**Levels.** Replaces AmariBot and works the same way, so nobody loses progress: 1 XP per message with an 8 second cooldown, Amari's level curve, and the same stacking level roles (Novice at 1 up to Celestial at 25). `/rank` shows a level card, `/leaderboard normal` ranks everyone with paging, `/leaderboard weekly` ranks this week's XP and resets every Monday at 12 AM with a post for the top 3, and staff can copy everyone's XP over from Amari's leaderboard. Level-up messages use TPCD's own texts for reward levels.
+**Levels.** Replaces AmariBot and works the same way, so nobody loses progress: 1 XP per message with an 8 second cooldown, Amari's level curve, and the same stacking level roles (Novice at 1 up to Celestial at 25). `/rank` shows a level card, `/leaderboard normal` ranks everyone with paging, `/leaderboard weekly` ranks this week's XP and resets every Monday at 12 AM with a podium image for the top 5, and staff can copy everyone's XP over from Amari's leaderboard. Level-up messages use TPCD's own texts for reward levels.
 
 **Club logs.** Posts who joined, left, got promoted or demoted, and when a club changes its requirement, type, name or description. Moves between TPCD clubs are linked ("joined from TPCD²"), leavers show how long they stayed, and every message shows the new member count. All clubs can share one channel or each get their own. Every Monday at 12 AM each logged club also gets its weekly trophy progression: every member ranked by trophies gained, with the ones who gained nothing listed separately.
 
@@ -133,6 +133,7 @@ The trophy role follows current trophies and the ranked role the best rank ever 
 | `/leaderboard normal [page]` | Everyone ranked by XP, 10 a page. Buttons flip pages or jump to you; anyone else who clicks gets their own copy |
 | `/leaderboard weekly [page]` | Everyone ranked by XP earned this week |
 | `/xp import` | Staff: copy everyone's XP from AmariBot's leaderboard. Replaces what's stored for those members |
+| `/xp winners` | Staff: preview the weekly winners post with the current numbers |
 | `/xp weekly <on> [channel]` | Staff: turn the Monday winners post on or off, or move it. The board resets either way |
 | `/xp levelups <where> [channel]` | Staff: level-up messages off, where the member chats, or in one channel. Off until set |
 | `/xp preview <level>` | Staff: see the level-up message for a level (only you see it) |

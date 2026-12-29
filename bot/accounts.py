@@ -63,6 +63,11 @@ _PREFIX = re.compile(rf"^TPCD[{SUPERSCRIPT}]\s*\|\s*")
 _TAG_CHARS = "0289PYLQGRJCUV"
 
 
+def without_club(name: str) -> str:
+    """'TPCD² | swat' -> 'swat'."""
+    return _PREFIX.sub("", name) or name
+
+
 @dataclass(frozen=True)
 class Account:
     tag: str  # "#2PP0LLQG0"
