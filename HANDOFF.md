@@ -81,6 +81,8 @@ Staff-gated: create/start/report/cancel/(register is open, unregister captain-or
 - The check interval is 10 minutes with `BRAWLTOOLS_API_KEY` set (about 1,000 of the 3,000 daily requests), 30 without. A gap of over 3 intervals (bot or API down) adds a "Sometime in the last ..." line.
 - History import: on the first check after deploy, BrawlTools' `/clubs/{tag}/log?limit=250` (needs the key; 250 is the max and there is no paging) is copied into `club_events` with `"source": "brawltools"`, once per club (`kv` key `club_history_imported`). That covers 9 to 22 months per club, so "time in the club" and rejoins work for older members. Anything within 3 hours of an event the bot saw itself is skipped as a duplicate.
 
+- Player links go through `player_link` in `club_overview.py`. In normal bot messages Discord shows a masked link as raw text if its label has an emoji or `:shortcode:` (command replies are exempt), and it doesn't process backslash escapes in the label. So only the letters are linked, emoji sit next to the link, and a name with no letters gets its tag as the link. Read from Discord's web client on 2026-12-29.
+
 ### Trophy progression (2026-12-10)
 
 - Days run midnight to midnight in `TIMEZONE` (`REPORT_HOUR` in `bot/clubs.py`; BrawlTools used 4 AM, the owner picked Monday 12 AM). The first check of each day saves every member's trophies into `member_trophies` (kept 70 days), then `club_new_day` is dispatched. On Mondays `club_logs` posts last week's progression for each club that has a log channel.

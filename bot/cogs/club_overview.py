@@ -20,6 +20,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import re
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -82,6 +83,39 @@ FALLBACK_EMOJI = {
 def _safe(name: str) -> str:
     """Escape a player-chosen name; isolates stop RTL names scrambling the line."""
     return f"\u2068{discord.utils.escape_markdown(clean_name(name))}\u2069"
+
+
+# What can't be in a link's text. Discord shows the whole link as raw text if
+# there's an emoji in it (only command replies get away with that), and doesn't
+# escape markdown there. The emoji ranges are wider than Discord's list, so new
+# ones are covered too.
+_UNLINKABLE = re.compile(
+    "([0-9#*]\ufe0f?\u20e3"
+    "|[\u00a9\u00ae\u200d\u203c\u2049\u20e3\u2122\u2139\u2190-\u21ff\u2300-\u23ff\u24c2\u25a0-\u27bf\u2934\u2935"
+    "\u2b00-\u2bff\u3030\u303d\u3297\u3299\ufe0f\U0001f000-\U0001faff\U000e0020-\U000e007f]"
+    r"|[*`<>\\]|_(?=.*_)|(?<=_)_|~{2,}|\|{2,}|:)"
+)
+_LINK_LIKE = re.compile(r"//|www\.|discord", re.I)  # link text that looks like a link isn't allowed either
+_BLANK = "\u115f\u1160\u3164\uffa0"  # letters to Python, invisible to everyone else
+
+
+def player_link(name: str, tag: str) -> str:
+    """A player's name linking to their BrawlTools profile, whatever they called themselves."""
+    url = f"https://brawltools.net/player/{tag.lstrip('#')}"
+    # Brackets would end the link early; full-width ones look the same.
+    name = clean_name(name).replace("[", "［").replace("]", "］")
+    parts, linked = [], False
+    for part in [name] if _LINK_LIKE.search(name) else _UNLINKABLE.split(name):
+        text = part.strip()
+        if any(c.isalnum() and c not in _BLANK for c in text) and not (
+                _UNLINKABLE.search(text) or _LINK_LIKE.search(text)):
+            part, linked = part.replace(text, f"[{text}]({url})"), True
+        else:
+            part = discord.utils.escape_markdown(part)
+        parts.append(part)
+    if not linked:
+        parts.append(f" [#{tag.lstrip('#')}]({url})")
+    return f"\u2068{''.join(parts)}\u2069"
 
 
 class Icons:

@@ -12,6 +12,7 @@ from unittest import mock
 import discord
 
 from bot.clubs import CLUB_TAGS, MOVE_WINDOW, ClubChanges, ClubEvent, diff_club, link_moves
+from bot.cogs.club_overview import player_link
 from bot.cogs.club_logs import KV_KEY, LEFT, JOINED, ClubLogs, log_views
 from bot.cogs.club_overview import ClubOverview
 from bot.db import Database
@@ -165,6 +166,33 @@ class ViewTests(unittest.TestCase):
         self.assertIn("10 days in the club", text)
         self.assertIn("Sometime in the last 10 days", text)  # a gap between checks
         self.assertIn("(https://brawltools.net/player/J0)", text)
+
+    def test_player_links_survive_any_name(self) -> None:
+        def link(name: str) -> str:
+            return player_link(name, "#J0").strip("\u2068\u2069").replace("https://brawltools.net/player/J0", "url")
+
+        for name, expected in {
+            "Amatheist": "[Amatheist](url)",
+            "Lazarus \U0001f1ec\U0001f1ea🌟": "[Lazarus](url) \U0001f1ec\U0001f1ea🌟",  # an emoji inside breaks the link
+            "𝘋𝘦𝘪𝘷𝘪𝘯𝘻⚓": "[𝘋𝘦𝘪𝘷𝘪𝘯𝘻](url)⚓",
+            "🧸 𝔞𝔰𝔦 ✌️": "🧸 [𝔞𝔰𝔦](url) ✌️",
+            "a🌟b": "[a](url)🌟[b](url)",
+            "TW|Ori": "[TW|Ori](url)",  # a backslash would show up in the link
+            "<c3>[x]</c>": "[［x］](url)",
+            "x_y": "[x_y](url)",
+            "_x_y": "\\_[x_y](url)",
+            "||x||": "\\|\\|[x](url)\\|\\|",
+            ":cat:": ":[cat](url):",
+            "1️⃣": "1️⃣ [#J0](url)",
+            "❤️‍🩹": "❤️‍🩹 [#J0](url)",
+            "ㅤ": "ㅤ [#J0](url)",
+            "www.a.b": "www.a.b [#J0](url)",
+        }.items():
+            self.assertEqual(link(name), expected)
+        event = ClubEvent(A, "join", "#J0", "Lazarus 🌟", trophies=1)
+        text = json.dumps([v.to_components() for v in log_views(ClubChanges(A, [event], 0, 1), None, {}, {}, icons())],
+                          ensure_ascii=False)
+        self.assertIn("**\u2068[Lazarus](https://brawltools.net/player/J0) 🌟\u2069** joined", text)
 
     def test_colour_follows_what_happened(self) -> None:
         def accent(*kinds: str) -> int:

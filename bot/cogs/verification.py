@@ -46,7 +46,7 @@ from ..brawltools import ApiError
 from ..checks import is_staff, staff_only
 from ..clubs import CLUB_TAGS, ROLE_LABELS, clean_name, ranked_budget
 from ..levels import TPCD_GUILD_ID
-from .club_overview import REFRESH_MINUTES, club_names
+from .club_overview import REFRESH_MINUTES, club_names, player_link
 
 log = logging.getLogger(__name__)
 
@@ -82,13 +82,13 @@ def _icon_url(icon: int | None) -> str | None:
 
 
 def _name(name: str) -> str:
-    """Safe for bold text and link labels, whatever the player called themselves."""
+    """Safe for bold text, whatever the player called themselves."""
     name = clean_name(name).replace("[", "［").replace("]", "］")
     return f"\u2068{discord.utils.escape_markdown(name)}\u2069"
 
 
 def _link(account: Account) -> str:
-    return f"**[{_name(account.name)}](https://brawltools.net/player/{account.tag.lstrip('#')})**"
+    return f"**{player_link(account.name, account.tag)}**"
 
 
 def _roles(ids) -> str:

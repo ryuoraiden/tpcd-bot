@@ -33,10 +33,10 @@ from .club_overview import (
     Icons,
     _badge_url,
     _club_url,
-    _safe,
     _stat,
     club_autocomplete,
     club_names,
+    player_link,
 )
 
 log = logging.getLogger(__name__)
@@ -54,9 +54,7 @@ def _bold_club(tag: str, names: dict[str, str]) -> str:
 
 def _player(e: ClubEvent) -> str:
     """Bold name linking to their BrawlTools profile."""
-    # Brackets in a name would end the link early; full-width ones look the same.
-    name = _safe(e.name.replace("[", "［").replace("]", "］"))
-    return f"**[{name}](https://brawltools.net/player/{e.player.lstrip('#')})**"
+    return f"**{player_link(e.name, e.player)}**"
 
 
 def _details(*parts: str) -> str:
