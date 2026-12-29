@@ -4,6 +4,9 @@ Works like Amari so nothing changes for members: 1 XP per message with an
 8 second cooldown, the same level curve and the same stacking level roles.
 /xp import copies everyone's XP from Amari's public leaderboard, so the
 switch keeps every level. Run it again right before Amari is removed.
+
+Weeks run Monday 12 AM to Monday 12 AM: the top 3 get posted and the weekly
+board starts again from 0 (with Amari, staff did that by hand).
 """
 from __future__ import annotations
 
@@ -13,13 +16,16 @@ import logging
 import math
 import re
 import time
+from datetime import date, timedelta
 
 import aiohttp
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from ..checks import staff_only
+from ..clubs import day_start, period_start, report_day
+from ..config import config
 from ..levels import (
     COOLDOWN,
     LEVELS_CHANNEL,
@@ -30,6 +36,7 @@ from ..levels import (
     level_for_xp,
     next_reward,
     parse_amari,
+    podium,
     ranked,
     reward_roles,
     top_reward,
@@ -44,6 +51,10 @@ ACCENT = 0xF2B84B
 MEDALS = ("🥇", "🥈", "🥉")
 GAP = "\u2003"  # em space
 ANNOUNCE_KEY = "level_announcements"  # {"where": "off" | "here" | "channel", "channel": id}
+# {"start": Monday of the running week, "first": still the count carried over from Amari,
+#  "closed": a finished week whose winners aren't posted yet, "on": bool, "channel": id}
+WEEK_KEY = "weekly_xp"
+WINNERS_SHOWN = 10  # only matters when a lot of people tie
 ANNOUNCE_WHERE = {"off": "Off", "here": "Where they chat", "channel": "One channel"}
 XP_TYPES = (discord.MessageType.default, discord.MessageType.reply)
 AMARI_API = "https://amaribot.com/api/leaderboard"
@@ -55,47 +66,68 @@ def _rgb(colour: discord.Colour | None) -> tuple[int, int, int] | None:
     return colour.to_rgb() if colour and colour.value else None
 
 
+def _this_monday() -> date:
+    return period_start(report_day(time.time(), config.tz), "week")
+
+
+def _next_reset() -> int:
+    return int(day_start(_this_monday() + timedelta(days=7), config.tz))
+
+
+def earns_xp(channel) -> bool:
+    """Only channels everyone can see. Staff channels and tickets would give a
+    few members XP nobody else can get (Amari couldn't see those either)."""
+    if isinstance(channel, discord.Thread):
+        if channel.is_private() or channel.parent is None:
+            return False
+        channel = channel.parent
+    return channel.permissions_for(channel.guild.default_role).view_channel
+
+
 def _page_count(total: int) -> int:
     return max(1, math.ceil(total / PAGE_SIZE))
 
 
 class PageButton(
     discord.ui.DynamicItem[discord.ui.Button],
-    template=r"tpcd:lb:(?P<owner>[0-9]+):(?P<page>[0-9]+|me)(?::[a-z])?",
+    template=r"tpcd:lb(?P<weekly>w?):(?P<owner>[0-9]+):(?P<page>[0-9]+|me)(?::[a-z])?",
 ):
     """Leaderboard paging. The owner flips their own message; anyone else
     who clicks gets a private copy of that page."""
 
-    def __init__(self, owner: int, page: int | str, *, slot: str = "", label: str | None = None,
-                 emoji: str | None = None, disabled: bool = False) -> None:
+    def __init__(self, owner: int, page: int | str, *, weekly: bool = False, slot: str = "",
+                 label: str | None = None, emoji: str | None = None, disabled: bool = False) -> None:
         super().__init__(
             discord.ui.Button(
                 label=label, emoji=emoji, disabled=disabled, style=discord.ButtonStyle.secondary,
-                custom_id=f"tpcd:lb:{owner}:{page}" + (f":{slot}" if slot else ""),
+                custom_id=f"tpcd:lb{'w' if weekly else ''}:{owner}:{page}" + (f":{slot}" if slot else ""),
             )
         )
-        self.owner, self.page = owner, page
+        self.owner, self.page, self.weekly = owner, page, weekly
 
     @classmethod
     async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button,
                              match: re.Match[str]) -> "PageButton":
         page = match["page"]
-        return cls(int(match["owner"]), page if page == "me" else int(page))
+        return cls(int(match["owner"]), page if page == "me" else int(page), weekly=bool(match["weekly"]))
 
     async def callback(self, interaction: discord.Interaction) -> None:
         cog: Levels | None = interaction.client.get_cog("Levels")  # type: ignore[assignment]
         if cog is not None:
-            await cog.flip(interaction, self.owner, self.page)
+            await cog.flip(interaction, self.owner, self.page, weekly=self.weekly)
 
 
 class LeaderboardView(discord.ui.LayoutView):
-    def __init__(self, guild: discord.Guild, board: list, viewer: discord.abc.User, page: int) -> None:
+    def __init__(self, guild: discord.Guild, board: list, viewer: discord.abc.User, page: int, *,
+                 weekly: bool = False) -> None:
         super().__init__(timeout=None)
         pages = _page_count(len(board))
         page = min(max(page, 0), pages - 1)
         mine = next((i for i, r in enumerate(board) if r["user_id"] == viewer.id), None)
 
-        head = f"### Leaderboard\n-# {discord.utils.escape_markdown(guild.name)}{GAP}{len(board):,} members ranked"
+        head = (f"### {'Weekly leaderboard' if weekly else 'Leaderboard'}\n"
+                f"-# {discord.utils.escape_markdown(guild.name)}{GAP}{len(board):,} members ranked"
+                + (f"{GAP}resets <t:{_next_reset()}:R>" if weekly else ""))
         icon = guild.icon.url if guild.icon else None
         box = discord.ui.Container(accent_color=ACCENT)
         box.add_item(discord.ui.Section(head, accessory=discord.ui.Thumbnail(icon)) if icon
@@ -107,13 +139,17 @@ class LeaderboardView(discord.ui.LayoutView):
             level = level_for_xp(r["xp"])
             mark = MEDALS[place - 1] if place <= len(MEDALS) else f"**#{place}**"
             you = "  (you)" if r["user_id"] == viewer.id else ""
-            rows.append(f"{mark} <@{r['user_id']}>{you}\n"
-                        f"-# Level **{level}**{GAP}{r['xp']:,} / {xp_for_level(level + 1):,} XP")
-        box.add_item(discord.ui.TextDisplay("\n".join(rows) or "Nobody has earned XP yet."))
+            stats = (f"**{r['weekly_xp']:,}** XP this week{GAP}Level **{level}**" if weekly else
+                     f"Level **{level}**{GAP}{r['xp']:,} / {xp_for_level(level + 1):,} XP")
+            rows.append(f"{mark} <@{r['user_id']}>{you}\n-# {stats}")
+        box.add_item(discord.ui.TextDisplay(
+            "\n".join(rows) or f"Nobody has earned XP{' this week' if weekly else ''} yet."))
         box.add_item(discord.ui.Separator())
 
         if mine is None:
-            footer = "-# You haven't earned any XP yet. Chat to get on the board."
+            footer = f"-# You haven't earned any XP {'this week' if weekly else 'yet'}. Chat to get on the board."
+        elif weekly:
+            footer = f"-# You're **#{mine + 1}** this week with **{board[mine]['weekly_xp']:,}** XP"
         else:
             xp = board[mine]["xp"]
             footer = f"-# You're **#{mine + 1}** at level **{level_for_xp(xp)}** with **{xp:,}** XP"
@@ -121,13 +157,40 @@ class LeaderboardView(discord.ui.LayoutView):
 
         owner = viewer.id
         buttons = [
-            PageButton(owner, max(page - 1, 0), slot="p", emoji="◀️", disabled=page == 0),
+            PageButton(owner, max(page - 1, 0), weekly=weekly, slot="p", emoji="◀️", disabled=page == 0),
             discord.ui.Button(label=f"{page + 1} / {pages}", disabled=True, custom_id="tpcd:lb:at"),
-            PageButton(owner, min(page + 1, pages - 1), slot="n", emoji="▶️", disabled=page >= pages - 1),
+            PageButton(owner, min(page + 1, pages - 1), weekly=weekly, slot="n", emoji="▶️",
+                       disabled=page >= pages - 1),
         ]
         if mine is not None:
-            buttons.append(PageButton(owner, "me", label="Find me", disabled=mine // PAGE_SIZE == page))
+            buttons.append(PageButton(owner, "me", weekly=weekly, label="Find me", disabled=mine // PAGE_SIZE == page))
         box.add_item(discord.ui.ActionRow(*buttons))
+        self.add_item(box)
+
+
+class WinnersView(discord.ui.LayoutView):
+    """Last week's top 3, posted every Monday."""
+
+    def __init__(self, guild: discord.Guild, board: list, week: date, *, first: bool = False) -> None:
+        super().__init__(timeout=None)
+        end = week + timedelta(days=6)
+        lines = ["### 🏆 Weekly winners"]
+        lines.append("-# The first count, so it covers more than one week" if first else
+                     f"-# {week.day} {week:%B} to {end.day} {end:%B}")
+        self.winners = []
+        for place, r in podium(board)[:WINNERS_SHOWN]:
+            self.winners.append(r["user_id"])
+            lines.append(f"{MEDALS[place - 1]} <@{r['user_id']}>\n"
+                         f"-# **{r['weekly_xp']:,}** XP{GAP}Level **{level_for_xp(r['xp'])}**")
+        total = sum(r["weekly_xp"] for r in board)
+        who = "1 member" if len(board) == 1 else f"{len(board):,} members"
+        top = guild.get_member(self.winners[0])
+        box = discord.ui.Container(accent_color=ACCENT)
+        box.add_item(discord.ui.Section("\n".join(lines), accessory=discord.ui.Thumbnail(top.display_avatar.url))
+                     if top else discord.ui.TextDisplay("\n".join(lines)))
+        box.add_item(discord.ui.Separator())
+        box.add_item(discord.ui.TextDisplay(
+            f"-# {who} earned {total:,} XP. Everyone starts from 0 again, see /leaderboard weekly"))
         self.add_item(box)
 
 
@@ -162,15 +225,82 @@ class Levels(commands.Cog):
         self._last: dict[int, float] = {}  # user -> when they last earned XP
         self._roles_paused_until = 0.0
         self.announce: dict = {"where": "off"}
+        self.week: dict | None = None  # loaded in cog_load, see WEEK_KEY
+        self._week_lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(PageButton)
         raw = await self.bot.db.kv_get(ANNOUNCE_KEY)
         if raw:
             self.announce = json.loads(raw)
+        if raw := await self.bot.db.kv_get(WEEK_KEY):
+            self.week = json.loads(raw)
+        else:
+            await self._save_week({"start": _this_monday().isoformat(), "first": True, "closed": None,
+                                   "on": True, "channel": LEVELS_CHANNEL})
+        self.weekly.start()
 
     async def cog_unload(self) -> None:
         self.bot.remove_dynamic_items(PageButton)
+        self.weekly.cancel()
+
+    # -- weeks ---------------------------------------------------------------
+
+    async def _save_week(self, week: dict) -> None:
+        await self.bot.db.kv_set(WEEK_KEY, json.dumps(week))
+        self.week = week
+
+    async def roll_week(self) -> None:
+        """Start a new week if Monday has come. Also checked on every message,
+        so nothing sent after midnight counts for the old week."""
+        if self.week is None or self.week["start"] >= _this_monday().isoformat():
+            return
+        async with self._week_lock:
+            monday = _this_monday().isoformat()
+            if self.week["start"] < monday:
+                old = self.week["start"]
+                await self.bot.db.close_week(old)
+                await self._save_week({**self.week, "start": monday, "closed": old, "first": False,
+                                       "closed_first": self.week["first"]})
+                log.info("Weekly XP reset, week of %s closed", old)
+
+    @tasks.loop(minutes=1)
+    async def weekly(self) -> None:
+        # An exception escaping here would stop the loop for good.
+        try:
+            await self.roll_week()
+            if self.week["closed"]:
+                await self.post_winners()
+        except Exception:
+            log.exception("Weekly XP check failed")
+
+    @weekly.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def post_winners(self) -> None:
+        """Announce the closed week. If Discord is down, the next minute tries again, for a day."""
+        guild = self.bot.get_guild(TPCD_GUILD_ID)
+        if guild is None:
+            return
+        week = date.fromisoformat(self.week["closed"])
+        present = {m.id for m in guild.members if not m.bot}
+        board = ranked(await self.bot.db.week_results(week.isoformat()), present, "weekly_xp")
+        channel = guild.get_channel(self.week["channel"])
+        if board and self.week["on"] and channel is None:
+            log.warning("The weekly winners channel is gone, nothing was posted")
+        elif board and self.week["on"]:
+            view = WinnersView(guild, board, week, first=self.week.get("closed_first", False))
+            users = [discord.Object(uid) for uid in view.winners]
+            try:
+                await channel.send(view=view, allowed_mentions=discord.AllowedMentions(
+                    everyone=False, roles=False, users=users))
+            except discord.HTTPException as e:
+                late = time.time() - day_start(date.fromisoformat(self.week["start"]), config.tz) > 86400
+                log.warning("Couldn't post the weekly winners%s: %s", ", giving up" if late else "", e)
+                if not late and not isinstance(e, (discord.Forbidden, discord.NotFound)):
+                    return
+        await self._save_week({**self.week, "closed": None})
 
     # -- earning XP --------------------------------------------------------
 
@@ -178,7 +308,7 @@ class Levels(commands.Cog):
     async def on_message(self, message: discord.Message) -> None:
         if message.guild is None or message.guild.id != TPCD_GUILD_ID:
             return
-        if message.author.bot or message.webhook_id or message.type not in XP_TYPES:
+        if message.author.bot or message.webhook_id or message.type not in XP_TYPES or not earns_xp(message.channel):
             return
         now = time.monotonic()
         uid = message.author.id
@@ -187,6 +317,7 @@ class Levels(commands.Cog):
         self._last[uid] = now
         if len(self._last) > 5000:  # forget people whose cooldown is long over
             self._last = {k: v for k, v in self._last.items() if now - v < COOLDOWN}
+        await self.roll_week()
         total = await self.bot.db.add_xp(uid, XP_PER_MESSAGE, message.author.name, time.time())
         before, after = level_for_xp(total - XP_PER_MESSAGE), level_for_xp(total)
         if after > before and isinstance(message.author, discord.Member):
@@ -226,18 +357,20 @@ class Levels(commands.Cog):
     # -- shared --------------------------------------------------------------
 
     async def board(self, guild: discord.Guild, key: str = "xp") -> list:
+        await self.roll_week()
         present = {m.id for m in guild.members if not m.bot}
         return ranked(await self.bot.db.all_xp(), present, key)
 
     def leaderboard_view(self, guild: discord.Guild, board: list, viewer: discord.abc.User,
-                         page: int | str) -> LeaderboardView:
+                         page: int | str, *, weekly: bool = False) -> LeaderboardView:
         if page == "me":
             page = next((i for i, r in enumerate(board) if r["user_id"] == viewer.id), 0) // PAGE_SIZE
-        return LeaderboardView(guild, board, viewer, int(page))
+        return LeaderboardView(guild, board, viewer, int(page), weekly=weekly)
 
-    async def flip(self, interaction: discord.Interaction, owner: int, page: int | str) -> None:
-        board = await self.board(interaction.guild)
-        view = self.leaderboard_view(interaction.guild, board, interaction.user, page)
+    async def flip(self, interaction: discord.Interaction, owner: int, page: int | str, *,
+                   weekly: bool = False) -> None:
+        board = await self.board(interaction.guild, "weekly_xp" if weekly else "xp")
+        view = self.leaderboard_view(interaction.guild, board, interaction.user, page, weekly=weekly)
         none = discord.AllowedMentions.none()
         if interaction.user.id == owner:
             await interaction.response.edit_message(view=view, allowed_mentions=none)
@@ -245,6 +378,7 @@ class Levels(commands.Cog):
             await interaction.response.send_message(view=view, ephemeral=True, allowed_mentions=none)
 
     async def rank_card(self, member: discord.Member) -> RankCard:
+        await self.roll_week()
         row = await self.bot.db.get_xp(member.id)
         xp, weekly = (row["xp"], row["weekly_xp"]) if row else (0, 0)
         level = level_for_xp(xp)
@@ -293,6 +427,14 @@ class Levels(commands.Cog):
         view = self.leaderboard_view(interaction.guild, board, interaction.user, (page or 1) - 1)
         await interaction.response.send_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 
+    @leaderboard.command(name="weekly", description="Everyone ranked by XP earned this week")
+    @app_commands.describe(page="Page to open (10 members per page)")
+    async def leaderboard_weekly(self, interaction: discord.Interaction,
+                                 page: app_commands.Range[int, 1, 1000] | None = None) -> None:
+        board = await self.board(interaction.guild, "weekly_xp")
+        view = self.leaderboard_view(interaction.guild, board, interaction.user, (page or 1) - 1, weekly=True)
+        await interaction.response.send_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+
     xp = app_commands.Group(name="xp", description="Manage chat XP", guild_only=True)
 
     @xp.command(name="import", description="Copy everyone's XP from AmariBot's leaderboard")
@@ -314,7 +456,9 @@ class Levels(commands.Cog):
                 "AmariBot's leaderboard came back empty, so nothing was changed.", ephemeral=True
             )
             return
-        await self.bot.db.import_xp(result.rows, time.time())
+        # Amari's weekly XP belongs to its own week, so it's only right until our first reset.
+        weekly = self.week is None or self.week["first"]
+        await self.bot.db.import_xp(result.rows, time.time(), weekly=weekly)
         present = {m.id for m in interaction.guild.members}
         gone = sum(row[0] not in present for row in result.rows)
         lines = [f"Copied XP for **{len(result.rows):,}** members from AmariBot."]
@@ -325,6 +469,8 @@ class Levels(commands.Cog):
             lines.append(f"{result.skipped:,} rows couldn't be read and were skipped.")
         if result.level_mismatches:
             lines.append(f"{result.level_mismatches:,} levels didn't match Amari's. Worth a look.")
+        if not weekly:
+            lines.append("Weekly XP wasn't touched, because the bot already runs its own weeks.")
         lines.append("-# Run this again right before removing Amari to bring over the latest XP.")
         log.info("Imported XP for %d members from Amari", len(result.rows))
         await interaction.followup.send("\n".join(lines), ephemeral=True)
@@ -354,6 +500,25 @@ class Levels(commands.Cog):
         if where.value != "off" and amari:
             text += "\n-# AmariBot is still in the server, so its level-ups will post too until it's removed."
         await interaction.response.send_message(text, ephemeral=True)
+
+    @xp.command(name="weekly", description="Turn the Monday post with the weekly winners on or off")
+    @app_commands.describe(on="Post the top 3 every Monday at 12 AM. The weekly board resets either way",
+                           channel="Where to post them (leave empty to keep the current channel)")
+    @staff_only()
+    async def xp_weekly(self, interaction: discord.Interaction, on: bool,
+                        channel: discord.TextChannel | None = None) -> None:
+        target = channel or interaction.guild.get_channel(self.week["channel"])
+        if on and target is None:
+            await interaction.response.send_message("The old channel is gone, so pick a channel too.", ephemeral=True)
+            return
+        if on and not target.permissions_for(interaction.guild.me).send_messages:
+            await interaction.response.send_message(f"I can't post in {target.mention}.", ephemeral=True)
+            return
+        await self._save_week({**self.week, "on": on, "channel": target.id if target else self.week["channel"]})
+        when = f"<t:{_next_reset()}:F>"
+        await interaction.response.send_message(
+            f"The weekly winners get posted in {target.mention}. Next time: {when}." if on else
+            f"The weekly winners won't be posted. The weekly board still resets {when}.", ephemeral=True)
 
     @xp.command(name="preview", description="See what the level-up message looks like at a level")
     @app_commands.describe(level="The level to preview")

@@ -118,3 +118,15 @@ def ranked(rows: Iterable[Mapping[str, Any]], present: set[int], key: str = "xp"
         (r for r in rows if r["user_id"] in present and r[key] > 0),
         key=lambda r: (-r[key], r["user_id"]),
     )
+
+
+def podium(board: Iterable[Mapping[str, Any]], key: str = "weekly_xp",
+           places: int = 3) -> list[tuple[int, Mapping[str, Any]]]:
+    """(place, row) for the top places of a ranked board. Equal XP shares a place."""
+    out: list[tuple[int, Mapping[str, Any]]] = []
+    for i, row in enumerate(board, 1):
+        place = out[-1][0] if out and out[-1][1][key] == row[key] else i
+        if place > places:
+            break
+        out.append((place, row))
+    return out

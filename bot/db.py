@@ -171,6 +171,13 @@ CREATE TABLE IF NOT EXISTS levels (
     name        TEXT NOT NULL DEFAULT '',
     updated_at  REAL
 );
+-- Everyone's XP in each finished week; `week` is the Monday it started.
+CREATE TABLE IF NOT EXISTS weekly_results (
+    week        TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    xp          INTEGER NOT NULL,
+    PRIMARY KEY (week, user_id)
+);
 -- Each member's trophies at the first check of every day (days start at midnight).
 CREATE TABLE IF NOT EXISTS member_trophies (
     day         TEXT NOT NULL,
@@ -372,15 +379,33 @@ class Database:
         async with self.conn.execute("SELECT COUNT(*) FROM levels") as cur:
             return (await cur.fetchone())[0]
 
-    async def import_xp(self, rows: list[tuple[int, int, int, str]], at: float) -> None:
-        """(user id, xp, weekly xp, name) rows replace whatever is stored for those users."""
+    async def import_xp(self, rows: list[tuple[int, int, int, str]], at: float, *, weekly: bool = True) -> None:
+        """(user id, xp, weekly xp, name) rows replace whatever is stored for those users.
+        With `weekly` off, their weekly XP stays as it is."""
         await self.conn.executemany(
             "INSERT INTO levels (user_id, xp, weekly_xp, name, updated_at) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(user_id) DO UPDATE SET xp = excluded.xp, weekly_xp = excluded.weekly_xp, "
-            "name = excluded.name, updated_at = excluded.updated_at",
-            [(*row, at) for row in rows],
+            "ON CONFLICT(user_id) DO UPDATE SET xp = excluded.xp, "
+            + ("weekly_xp = excluded.weekly_xp, " if weekly else "")
+            + "name = excluded.name, updated_at = excluded.updated_at",
+            [(uid, xp, week if weekly else 0, name, at) for uid, xp, week, name in rows],
         )
         await self.conn.commit()
+
+    async def close_week(self, week: str) -> None:
+        """Keep everyone's weekly XP as that week's result and start again from 0."""
+        await self.conn.execute(
+            "INSERT OR REPLACE INTO weekly_results (week, user_id, xp) "
+            "SELECT ?, user_id, weekly_xp FROM levels WHERE weekly_xp > 0", (week,))
+        await self.conn.execute("UPDATE levels SET weekly_xp = 0 WHERE weekly_xp <> 0")
+        await self.conn.commit()
+
+    async def week_results(self, week: str) -> list[aiosqlite.Row]:
+        """A finished week's rows, shaped like the levels table."""
+        async with self.conn.execute(
+            "SELECT r.user_id, r.xp AS weekly_xp, COALESCE(l.xp, 0) AS xp FROM weekly_results r "
+            "LEFT JOIN levels l ON l.user_id = r.user_id WHERE r.week = ?", (week,)
+        ) as cur:
+            return list(await cur.fetchall())
 
     async def latest_club_events(self, kind: str, players: list[str]) -> dict[str, tuple[str, float]]:
         """{player tag: (club tag, time)} of each player's latest event of this kind."""

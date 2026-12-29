@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,8 @@ from PIL import Image
 
 from bot import levels as lv
 from bot.cogs import levels as cog_mod
-from bot.cogs.levels import PAGE_SIZE, LeaderboardView, Levels, PageButton
+from bot.cogs.levels import PAGE_SIZE, LeaderboardView, Levels, PageButton, WinnersView
+from bot.config import config
 from bot.db import Database
 from bot.rank_card import RankCard, _font, drawable, render_rank_card
 
@@ -93,6 +95,14 @@ def member(uid: int, *, bot: bool = False, roles: tuple[int, ...] = ()) -> Simpl
     return SimpleNamespace(id=uid, bot=bot, name=f"user{uid}", mention=f"<@{uid}>")
 
 
+def channel(visible: bool = True, **kw) -> SimpleNamespace:
+    """A text channel that everyone can or can't see."""
+    everyone = object()
+    return SimpleNamespace(
+        guild=SimpleNamespace(default_role=everyone), send=mock.AsyncMock(), mention="#levels",
+        permissions_for=lambda who: SimpleNamespace(view_channel=visible or who is not everyone, send_messages=True), **kw)
+
+
 class FakeMember(discord.Member):
     """Just enough of a Member for isinstance checks and role handling."""
 
@@ -125,14 +135,15 @@ class CogSetup(unittest.IsolatedAsyncioTestCase):
         self.db = Database(Path(self.temp_dir.name) / "bot.db")
         await self.db.connect()
         self.cog = Levels(SimpleNamespace(db=self.db))
-        self.channel = SimpleNamespace(send=mock.AsyncMock())
-        self.levels_channel = SimpleNamespace(send=mock.AsyncMock())
+        self.channel = channel()
+        self.levels_channel = channel(id=lv.LEVELS_CHANNEL)
         self.guild = SimpleNamespace(
             id=GUILD, get_role=lambda rid: SimpleNamespace(id=rid, colour=discord.Colour(0x900000)),
             get_channel=lambda cid: self.levels_channel if cid == 42 else None,
         )
         self.clock = 1000.0
-        clock = SimpleNamespace(monotonic=lambda: self.clock, time=lambda: 0.0)
+        self.now = 0.0
+        clock = SimpleNamespace(monotonic=lambda: self.clock, time=lambda: self.now)
         patcher = mock.patch.object(cog_mod, "time", clock)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -216,6 +227,162 @@ class CogTests(CogSetup):
             await Levels.xp_import.callback(self.cog, interaction)
         self.assertEqual(await self.xp(1), 3)
         self.assertIn("nothing was changed", interaction.followup.send.await_args.args[0])
+
+
+def at(*when: int) -> float:
+    return datetime(*when, tzinfo=config.tz).timestamp()
+
+
+class WeeklyTests(CogSetup):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.now = at(2026, 12, 30, 12)  # a Wednesday
+        self.members = [member(i) for i in range(1, 9)] + [member(50, bot=True)]
+        for m in self.members:
+            m.display_avatar = SimpleNamespace(url="https://cdn.example/a.png")
+        self.guild.members, self.guild.name, self.guild.icon = self.members, "TPCD", None
+        self.guild.me = "bot"
+        self.guild.get_member = lambda uid: next((m for m in self.members if m.id == uid), None)
+        self.guild.get_channel = lambda cid: self.levels_channel if cid == lv.LEVELS_CHANNEL else None
+        await self.start()
+
+    async def start(self) -> None:
+        """A fresh cog on the same database, like after a restart."""
+        self.cog = Levels(SimpleNamespace(db=self.db, get_guild=lambda gid: self.guild, add_dynamic_items=lambda *a: None))
+        with mock.patch.object(self.cog.weekly, "start"):
+            await self.cog.cog_load()
+
+    async def tick(self) -> None:
+        await self.cog.weekly.coro(self.cog)
+
+    async def weekly(self) -> dict[int, int]:
+        return {r["user_id"]: r["weekly_xp"] for r in await self.db.all_xp()}
+
+    async def test_monday_midnight_closes_the_week_once(self) -> None:
+        await self.db.import_xp([(1, 900, 9, "a"), (2, 40, 5, "b"), (3, 99, 0, "c")], 0)
+        self.now = at(2027, 1, 3, 23, 59)
+        await self.tick()
+        self.levels_channel.send.assert_not_awaited()
+
+        self.now = at(2027, 1, 4)  # the first message after midnight, before the timer runs
+        await self.cog.on_message(self.message(member(3)))
+        self.assertEqual(await self.weekly(), {1: 0, 2: 0, 3: 1})
+        self.assertEqual([await self.xp(u) for u in (1, 2, 3)], [900, 40, 100])
+        await self.start()  # restarted before the winners were posted
+        for _ in range(3):
+            await self.tick()
+        self.levels_channel.send.assert_awaited_once()
+        sent = self.levels_channel.send.await_args.kwargs
+        text = text_of(sent["view"])
+        self.assertIn("🥇 <@1>\n-# **9** XP", text)
+        self.assertIn("covers more than one week", text)  # carried over from Amari
+        self.assertNotIn("<@3>", text)
+        self.assertIn("2 members earned 14 XP", text)
+        mentions = sent["allowed_mentions"]
+        self.assertEqual(([u.id for u in mentions.users], mentions.everyone, mentions.roles), ([1, 2], False, False))
+
+        self.now = at(2027, 1, 11, 0, 5)
+        await self.tick()
+        text = text_of(self.levels_channel.send.await_args.kwargs["view"])
+        self.assertIn("4 January to 10 January", text)
+        self.assertIn("1 member earned 1 XP", text)
+
+    async def test_quiet_week_posts_nothing(self) -> None:
+        await self.db.import_xp([(77, 900, 9, "left the server"), (50, 90, 9, "a bot")], 0)
+        self.now = at(2027, 1, 4, 0, 1)
+        await self.tick()
+        self.levels_channel.send.assert_not_awaited()
+        self.assertIsNone(self.cog.week["closed"])
+        self.assertEqual(await self.weekly(), {77: 0, 50: 0})
+
+    async def test_discord_trouble_is_retried_for_a_day(self) -> None:
+        await self.db.import_xp([(1, 900, 9, "a")], 0)
+        down = discord.HTTPException(SimpleNamespace(status=503, reason="x"), "down")
+        self.levels_channel.send.side_effect = down
+        self.now = at(2027, 1, 4, 0, 1)
+        await self.tick()
+        self.assertEqual(self.cog.week["closed"], "2026-12-28")
+        self.levels_channel.send.side_effect = None
+        await self.tick()
+        self.assertEqual((self.levels_channel.send.await_count, self.cog.week["closed"]), (2, None))
+
+        await self.db.add_xp(1, 1, "a", 0)
+        self.levels_channel.send.side_effect = down
+        self.now = at(2027, 1, 12, 0, 1)
+        await self.tick()
+        self.assertIsNone(self.cog.week["closed"])  # a day late, so it gave up
+
+    async def test_turned_off_still_resets(self) -> None:
+        i = SimpleNamespace(guild=self.guild, response=SimpleNamespace(send_message=mock.AsyncMock()))
+        await Levels.xp_weekly.callback(self.cog, i, False)
+        self.assertIn("still resets <t:", i.response.send_message.await_args.args[0])
+        await self.db.import_xp([(1, 900, 9, "a")], 0)
+        await self.start()
+        self.now = at(2027, 1, 4, 0, 1)
+        await self.tick()
+        self.levels_channel.send.assert_not_awaited()
+        self.assertEqual(await self.weekly(), {1: 0})
+
+    async def test_import_leaves_weekly_alone_after_the_first_reset(self) -> None:
+        entries = [{"id": "1", "username": "a", "exp": 500, "weeklyExp": 65},
+                   {"id": "2", "username": "b", "exp": 40, "weeklyExp": 7}]
+        i = SimpleNamespace(guild_id=GUILD, guild=self.guild, response=SimpleNamespace(defer=mock.AsyncMock()),
+                            followup=SimpleNamespace(send=mock.AsyncMock()))
+        await self.db.add_xp(1, 81, "a", 0)
+        with mock.patch.object(cog_mod, "fetch_amari", mock.AsyncMock(return_value=entries[:1])):
+            await Levels.xp_import.callback(self.cog, i)
+        self.assertEqual(await self.weekly(), {1: 65})  # still Amari's week
+        self.now = at(2027, 1, 4, 0, 1)
+        await self.tick()
+        await self.db.add_xp(1, 3, "a", 0)
+        with mock.patch.object(cog_mod, "fetch_amari", mock.AsyncMock(return_value=entries)):
+            await Levels.xp_import.callback(self.cog, i)
+        self.assertEqual(await self.weekly(), {1: 3, 2: 0})
+        self.assertEqual(await self.xp(1), 500)
+        self.assertIn("Weekly XP wasn't touched", i.followup.send.await_args.args[0])
+
+    async def test_only_channels_everyone_sees_earn_xp(self) -> None:
+        def thread(parent, private: bool = False) -> discord.Thread:
+            t = mock.MagicMock(spec=discord.Thread)
+            t.parent, t.is_private = parent, lambda: private
+            return t
+
+        for where, earns in ((channel(), True), (channel(False), False), (thread(channel()), True),
+                             (thread(channel(), private=True), False), (thread(channel(False)), False),
+                             (thread(None), False)):
+            before = await self.xp(1)
+            self.clock += 10
+            self.channel = where
+            await self.cog.on_message(self.message(member(1)))
+            self.assertEqual(await self.xp(1) - before, int(earns), where)
+
+    async def test_weekly_board_and_its_buttons(self) -> None:
+        await self.db.import_xp([(i, 1000 - i, i, "x") for i in range(1, 9)], 0)
+        i = SimpleNamespace(guild=self.guild, user=self.members[0], response=SimpleNamespace(send_message=mock.AsyncMock()))
+        await Levels.leaderboard_weekly.callback(self.cog, i)
+        text = text_of(i.response.send_message.await_args.kwargs["view"])
+        self.assertIn("### Weekly leaderboard", text)
+        self.assertIn(f"resets <t:{int(at(2027, 1, 4))}:R>", text)
+        self.assertLess(text.index("<@8>"), text.index("<@7>"))
+        self.assertIn("**8** XP this week", text)
+        self.assertIn("You're **#8** this week with **1** XP", text)
+
+        ids = [b.item.custom_id for b in walk(i.response.send_message.await_args.kwargs["view"]) if isinstance(b, PageButton)]
+        self.assertEqual(len(ids), len(set(ids)))
+        for cid, weekly in [*((c, True) for c in ids), ("tpcd:lb:1:0:p", False), ("tpcd:lb:1:me", False)]:
+            match = PageButton.__discord_ui_compiled_template__.fullmatch(cid)
+            self.assertEqual((await PageButton.from_custom_id(None, None, match)).weekly, weekly)
+
+    def test_ties_share_a_place(self) -> None:
+        def places(*xp: int) -> list[int]:
+            return [p for p, _ in lv.podium([row(i, 50, x) for i, x in enumerate(xp)])]
+
+        self.assertEqual(places(9, 8, 7, 6), [1, 2, 3])
+        self.assertEqual(places(9, 9, 7, 7, 6), [1, 1, 3, 3])
+        self.assertEqual(places(9, 8, 8, 7), [1, 2, 2])
+        self.assertEqual(places(), [])
+        view = WinnersView(self.guild, [row(i, 50, 1) for i in range(1, 60)], date(2026, 12, 28))
+        self.assertEqual(len(view.winners), cog_mod.WINNERS_SHOWN)
 
 
 def walk(view) -> list:
