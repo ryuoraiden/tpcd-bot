@@ -1,4 +1,4 @@
-"""The podium image for the weekly winners post (Pillow, no Discord)."""
+"""The podium image for the Monday posts: weekly XP and trophy pushes (Pillow, no Discord)."""
 from __future__ import annotations
 
 import math
@@ -32,8 +32,9 @@ class Winner:
     place: int
     name: str
     avatar: bytes | None
-    xp: int
+    xp: int  # or trophies, see render_winners_card
     level: int
+    detail: str = ""  # shown instead of the level
 
 
 def _mix(a: Rgb, b: Rgb, t: float) -> Rgb:
@@ -86,7 +87,7 @@ def _crown(width: int) -> Image.Image:
     return _smooth((width, height), paint, 4)
 
 
-def _stand(img: Image.Image, winner: Winner, cx: int) -> None:
+def _stand(img: Image.Image, winner: Winner, cx: int, sign: str, unit: str) -> None:
     light, dark = MEDAL[winner.place]
     top, size, ring = FLOOR - HEIGHT[winner.place], FACE[winner.place], 7
     x0, x1 = cx - COLUMN // 2, cx + COLUMN // 2
@@ -115,23 +116,26 @@ def _stand(img: Image.Image, winner: Winner, cx: int) -> None:
     name_font, small = _font(30, bold=True), _font(21, bold=True)
     name = _fit(draw, drawable(winner.name, name_font), name_font, COLUMN - 32)
     _centered(draw, x0, x1, top + 62, [(name, name_font, TEXT)])
-    _centered(draw, x0, x1, top + 114, [(f"{winner.xp:,}", _font(44, bold=True), _readable(light, dark)), (" XP", small, DIM)])
-    _centered(draw, x0, x1, top + 148, [(f"Level {winner.level}", _font(20), DIM)])
+    _centered(draw, x0, x1, top + 114, [(f"{sign}{winner.xp:,}", _font(44, bold=True), _readable(light, dark)), (unit, small, DIM)])
+    _centered(draw, x0, x1, top + 148, [(winner.detail or f"Level {winner.level}", _font(20), DIM)])
 
 
-def _row(img: Image.Image, winner: Winner, y: int) -> None:
+def _row(img: Image.Image, winner: Winner, y: int, sign: str, unit: str) -> None:
     x0, x1, mid = 67, W - 67, y + ROW // 2
     _paste_rounded(img, PANEL, (x0, y, x1, y + ROW), 20)
     draw, bold = ImageDraw.Draw(img), _font(28, bold=True)
     draw.text((x0 + 48, mid), f"#{winner.place}", font=bold, fill=DIM, anchor="mm")
     face = _avatar(winner.avatar, 52)
     img.paste(face, (x0 + 92, mid - 26), face)
-    draw.text((x0 + 166, mid), _fit(draw, drawable(winner.name, bold), bold, 470), font=bold, fill=TEXT, anchor="lm")
-    draw.text((x1 - 28, mid), f"{winner.xp:,} XP", font=bold, fill=GOLD, anchor="rm")
-    draw.text((x1 - 190, mid), f"Level {winner.level}", font=_font(20), fill=DIM, anchor="rm")
+    detail = winner.detail or f"Level {winner.level}"
+    room = min(470, x1 - 190 - round(draw.textlength(detail, font=_font(20))) - 24 - (x0 + 166))
+    draw.text((x0 + 166, mid), _fit(draw, drawable(winner.name, bold), bold, room), font=bold, fill=TEXT, anchor="lm")
+    draw.text((x1 - 28, mid), f"{sign}{winner.xp:,}{unit}", font=bold, fill=GOLD, anchor="rm")
+    draw.text((x1 - 190, mid), detail, font=_font(20), fill=DIM, anchor="rm")
 
 
-def render_winners_card(winners: list[Winner], subtitle: str) -> BytesIO:
+def render_winners_card(winners: list[Winner], subtitle: str, *, title: str = "WEEKLY WINNERS",
+                        sign: str = "", unit: str = " XP") -> BytesIO:
     """The first three on a podium, everyone after that in a list below."""
     rows = winners[3:]
     height = FLOOR + (26 + len(rows) * (ROW + ROW_GAP) + 20 if rows else 30)
@@ -139,17 +143,17 @@ def render_winners_card(winners: list[Winner], subtitle: str) -> BytesIO:
     _paste_rounded(img, CARD, (0, 0, W, height), 34)
     _backdrop(img)
 
-    title = Image.new("L", (W, 80))
-    ImageDraw.Draw(title).text((W // 2, 58), "WEEKLY WINNERS", font=_font(50, bold=True), fill=255, anchor="ms")
-    img.paste(_gradient((W, 80), *MEDAL[1]), (0, 14), title)
+    heading = Image.new("L", (W, 80))
+    ImageDraw.Draw(heading).text((W // 2, 58), title, font=_font(50, bold=True), fill=255, anchor="ms")
+    img.paste(_gradient((W, 80), *MEDAL[1]), (0, 14), heading)
     draw = ImageDraw.Draw(img)
     draw.text((W // 2, 104), subtitle, font=_font(22), fill=DIM, anchor="ms")
 
     _paste_rounded(img, _mix(CARD, TEXT, 0.12), (40, FLOOR, W - 40, FLOOR + 4), 2)
     for winner, cx in zip(winners, SLOTS):
-        _stand(img, winner, cx)
+        _stand(img, winner, cx, sign, unit)
     for i, winner in enumerate(rows):
-        _row(img, winner, FLOOR + 26 + i * (ROW + ROW_GAP))
+        _row(img, winner, FLOOR + 26 + i * (ROW + ROW_GAP), sign, unit)
 
     out = BytesIO()
     img.save(out, "PNG")

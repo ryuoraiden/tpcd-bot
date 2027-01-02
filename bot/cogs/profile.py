@@ -11,7 +11,7 @@ import asyncio
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import discord
 from discord import app_commands
@@ -20,6 +20,7 @@ from discord.ext import commands
 from ..accounts import Account, parse_tag, placements
 from ..brawltools import ApiError, BrawlToolsClient
 from ..clubs import ROLE_LABELS, period_start, report_day
+from ..compare_card import render_compare_card
 from ..config import config
 from ..profile import (
     Fight, Gains, Stats, near_prestige, read_battles, read_stats, season_gains, season_label, sum_up,
@@ -211,6 +212,7 @@ class Profile(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self._loaded: dict[str, tuple[float, Loaded]] = {}
+        self._quick: dict[str, tuple[float, Stats]] = {}
         self._seasons: dict[str, tuple[float, list[dict]]] = {}
         self._art: dict[str, bytes] = {}
         self._game: tuple[float, list[dict]] = (0, [])
@@ -241,29 +243,44 @@ class Profile(commands.Cog):
         account = cog.links.get(tag) if cog else None
         return self.accounts_of(account.user_id) if account else []
 
-    def _allow(self, user_id: int) -> None:
+    def allow(self, user_id: int) -> None:
         now = time.monotonic()
         recent = [t for t in self._lookups.get(user_id, ()) if now - t < LOOKUP_WINDOW]
         if len(recent) >= LOOKUPS:
             raise Refused("That's a lot of profiles in a short time. Try again in 10 minutes.")
         self._lookups[user_id] = [*recent, now]
 
-    async def load(self, user_id: int, tag: str, *, pictures: bool = False) -> Loaded:
-        now = time.monotonic()
-        self._loaded = {k: v for k, v in self._loaded.items() if now - v[0] < FRESH}
-        if tag in self._loaded:
-            return self._loaded[tag][1]
-        self._allow(user_id)
+    async def _fetch(self, user_id: int, tag: str) -> dict:
+        self.allow(user_id)
         try:
-            profile = await self.api.player(tag)
+            return await self.api.player(tag)
         except ApiError as e:
             if e.status == 404:
                 raise Refused(f"No player has the tag `{tag}`. Check it in the game and try again.") from e
             log.warning("Profile: %s", e)
             raise Refused(API_DOWN) from e
+
+    async def quick(self, user_id: int, tag: str) -> Stats:
+        """Only the profile, for commands that don't show battles or seasons.
+        Those cost history requests, and there are just 200 of them a day."""
+        now = time.monotonic()
+        self._quick = {k: v for k, v in self._quick.items() if now - v[0] < FRESH}
+        if tag in self._loaded and now - self._loaded[tag][0] < FRESH:
+            return self._loaded[tag][1].stats
+        if tag not in self._quick:
+            profile, game = await self._fetch(user_id, tag), await self.brawlers()
+            self._quick[tag] = (time.monotonic(), read_stats(tag, profile, game))
+        return self._quick[tag][1]
+
+    async def load(self, user_id: int, tag: str, *, pictures: bool = False) -> Loaded:
+        now = time.monotonic()
+        self._loaded = {k: v for k, v in self._loaded.items() if now - v[0] < FRESH}
+        if tag in self._loaded:
+            return self._loaded[tag][1]
+        profile = await self._fetch(user_id, tag)
         # The pictures aren't needed yet, but this way they're here by the time the stats are.
         fights, (seasons, gains), game, _ = await asyncio.gather(
-            self._fights(tag), self._progress(tag, profile.get("trophies") or 0), self._brawlers(),
+            self._fights(tag), self._progress(tag, profile.get("trophies") or 0), self.brawlers(),
             self._pictures(read_stats(tag, profile, ())) if pictures else asyncio.sleep(0))
         stats = read_stats(tag, profile, game)
         place = placements(self.bot.get_cog("ClubOverview").snapshots()).get(tag)
@@ -273,7 +290,7 @@ class Profile(commands.Cog):
         self._loaded[tag] = (time.monotonic(), loaded)
         return loaded
 
-    async def _brawlers(self) -> list[dict]:
+    async def brawlers(self) -> list[dict]:
         at, game = self._game
         if not game or time.monotonic() - at > 12 * 3600:
             try:
@@ -415,6 +432,50 @@ class Profile(commands.Cog):
             await interaction.response.send_message(problem, ephemeral=True, allowed_mentions=NONE)
             return
         await self.show(interaction, target)
+
+    @app_commands.command(name="compare", description="Two players' Brawl Stars stats side by side")
+    @app_commands.describe(member="Who to compare with you", other="A second member, to compare those two instead",
+                           tag="Or a player tag, like #ABC123XYZ")
+    @app_commands.guild_only()
+    async def compare(self, interaction: discord.Interaction, member: discord.Member | None = None,
+                      other: discord.Member | None = None, tag: str | None = None) -> None:
+        people = [p for p in (member, other) if p]
+        if len(people) + (tag is not None) < 2:
+            people.insert(0, interaction.user)
+        sides: list[str] = []
+        problem = None
+        for person in people:
+            if accounts := self.accounts_of(person.id):
+                sides.append(accounts[0].tag)
+            elif person.id == interaction.user.id:
+                problem = problem or "Link your account with `/verify` first."
+            else:
+                problem = problem or f"{person.mention} hasn't linked an account."
+        if tag is not None:
+            sides.append(parse_tag(tag) or "")
+            problem = problem or (None if sides[-1] else "That doesn't look like a player tag.")
+        if not problem and (len(sides) != 2 or sides[0] == sides[1]):
+            problem = "Pick two different players. With one member or one tag, you're the other one."
+        if problem:
+            await interaction.response.send_message(problem, ephemeral=True, allowed_mentions=NONE)
+            return
+        await interaction.response.defer(thinking=True)
+        try:
+            a, b = [await self.quick(interaction.user.id, t) for t in sides]
+        except Refused as e:
+            await interaction.delete_original_response()
+            await interaction.followup.send(str(e), ephemeral=True)
+            return
+        # Only their icons are on this image.
+        art = tuple(await asyncio.gather(*(self._pictures(replace(s, brawlers=(), badge=None)) for s in (a, b))))
+        image = await asyncio.to_thread(render_compare_card, a, b, art)
+        view = discord.ui.LayoutView(timeout=None)
+        box = discord.ui.Container(accent_color=ACCENT)
+        box.add_item(discord.ui.TextDisplay(f"### {player_link(a.name, a.tag)} vs {player_link(b.name, b.tag)}"))
+        box.add_item(ProfileView._image("compare.png", f"{a.name} {a.trophies:,}, {b.name} {b.trophies:,} trophies"))
+        box.add_item(discord.ui.TextDisplay("-# Stats from BrawlTools"))
+        view.add_item(box)
+        await interaction.followup.send(view=view, files=[discord.File(image, filename="compare.png")], allowed_mentions=NONE)
 
 
 async def setup(bot: commands.Bot) -> None:

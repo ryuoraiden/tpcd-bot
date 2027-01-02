@@ -49,6 +49,7 @@ class BrawlToolsClient:
         await self._session.close()
 
     async def _get(self, path: str, kind: type = dict) -> Any:
+        """The `data` of an answer, or the whole body when kind is bytes."""
         async with self._lock:
             await asyncio.sleep(max(0.0, self._next - time.monotonic()))
             try:
@@ -56,6 +57,8 @@ class BrawlToolsClient:
                     self._read_quota(resp.headers)
                     if resp.status != 200:
                         raise ApiError(f"{path} returned HTTP {resp.status}", resp.status)
+                    if kind is bytes:
+                        return await resp.read()
                     payload = await resp.json()
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
                 raise ApiError(f"{path} failed: {type(e).__name__}") from e
@@ -76,14 +79,14 @@ class BrawlToolsClient:
         elif headers.get("x-ratelimit-scope") == "heavy":
             self._heavy_left, self._heavy_reset = left, reset
 
-    async def _heavy(self, path: str) -> dict[str, Any]:
+    async def _heavy(self, path: str, kind: type = dict) -> Any:
         async with self._heavy_lock:
             if self._heavy_left is not None and self._heavy_left <= HEAVY_RESERVE and time.time() < self._heavy_reset:
                 raise ApiError(f"{path} skipped, today's history requests are used up", 429)
             for last_try in (False, True):
                 await asyncio.sleep(max(0.0, self._heavy_next - time.monotonic()))
                 try:
-                    return await self._get(path)
+                    return await self._get(path, kind)
                 except ApiError as e:
                     if e.status != 429 or last_try:  # 429: the second before wasn't over yet
                         raise
@@ -129,6 +132,14 @@ class BrawlToolsClient:
     async def brawlers(self) -> list[dict[str, Any]]:
         """Every brawler in the game, with what there is to unlock for each."""
         return await self._get("/brawlers", list)
+
+    async def events(self) -> dict[str, Any]:
+        """Maps in the game now and next, with win rates."""
+        return await self._get("/events")
+
+    async def best_build(self, brawler: int) -> bytes:
+        """A ready-made picture with a brawler's best build. Heavy."""
+        return await self._heavy(f"/brawlers/{brawler}/bestbuild", bytes)
 
     async def image(self, path: str) -> bytes | None:
         """A picture from their image host (no quota), None if it isn't there."""

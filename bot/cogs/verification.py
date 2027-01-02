@@ -512,6 +512,7 @@ class Verification(commands.Cog):
             await self._log(f"{_link(account)} is now linked to {member.mention}\n-# "
                             + GAP.join(filter(None, [*stats, f"moved from <@{before.user_id}>" if moved else "", how])),
                             GREEN)
+            self.bot.dispatch("account_linked", member, account)
         return self._result(member, account, outcome, (profile.get("icon") or {}).get("id"))
 
     def _result(self, member: discord.Member, account: Account, outcome: Outcome,

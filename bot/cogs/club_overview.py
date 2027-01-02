@@ -726,6 +726,34 @@ class ClubOverview(commands.Cog):
             view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
         )
 
+    # These three live in the club tools cog, only the /club group is here.
+
+    @club.command(name="inactive", description="Staff: members whose trophies haven't moved for a while")
+    @app_commands.describe(days="For at least this many days (default 5)", club="Only this club")
+    @app_commands.autocomplete(club=club_autocomplete)
+    @staff_only()
+    async def inactive(self, interaction: discord.Interaction, days: app_commands.Range[int, 1, 60] = 5,
+                       club: str | None = None) -> None:
+        await self.bot.get_cog("ClubTools").inactive(interaction, days, club)
+
+    @club.command(name="unlinked", description="Staff: club members without a linked Discord account")
+    @app_commands.describe(club="Only this club")
+    @app_commands.autocomplete(club=club_autocomplete)
+    @staff_only()
+    async def unlinked(self, interaction: discord.Interaction, club: str | None = None) -> None:
+        await self.bot.get_cog("ClubTools").unlinked(interaction, club)
+
+    async def _player_choices(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        cog = self.bot.get_cog("ClubTools")
+        return cog.player_choices(current) if cog else []
+
+    @club.command(name="history", description="Staff: when a player joined, left or got promoted in our clubs")
+    @app_commands.describe(player="A member's name, or any player tag")
+    @app_commands.autocomplete(player=_player_choices)
+    @staff_only()
+    async def history(self, interaction: discord.Interaction, player: str) -> None:
+        await self.bot.get_cog("ClubTools").history(interaction, player)
+
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(ClubOverview(bot))

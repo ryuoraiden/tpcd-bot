@@ -276,6 +276,21 @@ def report_day(ts: float, tz: tzinfo) -> date:
     return (datetime.fromtimestamp(ts, tz) - timedelta(hours=REPORT_HOUR)).date()
 
 
+def days_idle(history: list[tuple[str, int]], trophies: int, today: date) -> tuple[int, bool] | None:
+    """(days since their trophies last changed, whether we saw that change).
+
+    history is [(day, trophies at its first check)], oldest first. Without a
+    change on record the number is how long we've been watching, so they've been
+    idle at least that long. None without any record.
+    """
+    if not history:
+        return None
+    values = [*history, ("", trophies)]
+    # Different from the next record means they played on that day.
+    changed = [day for (day, n), (_, later) in zip(values, values[1:]) if n != later]
+    return (today - date.fromisoformat(changed[-1] if changed else history[0][0])).days, bool(changed)
+
+
 def day_start(day: date, tz: tzinfo) -> float:
     """When a report day begins, as a unix time."""
     return datetime.combine(day, dt_time(REPORT_HOUR), tz).timestamp()

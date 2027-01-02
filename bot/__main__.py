@@ -35,6 +35,11 @@ COGS = [
     "bot.cogs.verification",
     "bot.cogs.profile",
     "bot.cogs.boards",
+    "bot.cogs.meta",
+    "bot.cogs.teams",
+    "bot.cogs.highlights",
+    "bot.cogs.blacklist",
+    "bot.cogs.club_tools",
 ]
 
 

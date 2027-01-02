@@ -186,6 +186,14 @@ CREATE TABLE IF NOT EXISTS member_trophies (
     trophies    INTEGER NOT NULL,
     PRIMARY KEY (day, player_tag)
 );
+-- Players staff don't want in the clubs.
+CREATE TABLE IF NOT EXISTS blacklist (
+    tag         TEXT PRIMARY KEY,
+    name        TEXT NOT NULL DEFAULT '',
+    reason      TEXT NOT NULL,
+    added_by    INTEGER NOT NULL,
+    added_at    REAL NOT NULL
+);
 """
 
 # Applied on connect for tables that predate a column. Each is tried once;
@@ -330,6 +338,42 @@ class Database:
                 row["player_tag"]: (row["day"], row["club_tag"], row["trophies"])
                 for row in await cur.fetchall()
             }
+
+    async def trophy_history(self, players: list[str]) -> dict[str, list[tuple[str, int]]]:
+        """{player: [(day, trophies), ...]}, oldest first."""
+        if not players:
+            return {}
+        marks, found = ",".join("?" * len(players)), {}
+        async with self.conn.execute(
+            f"SELECT player_tag, day, trophies FROM member_trophies WHERE player_tag IN ({marks}) ORDER BY day", players
+        ) as cur:
+            for row in await cur.fetchall():
+                found.setdefault(row["player_tag"], []).append((row["day"], row["trophies"]))
+        return found
+
+    async def player_events(self, tag: str) -> list[tuple[dict[str, Any], float]]:
+        """Everything a player did in our clubs, newest first."""
+        async with self.conn.execute(
+            "SELECT data_json, at FROM club_events WHERE player_tag = ? ORDER BY at DESC", (tag,)
+        ) as cur:
+            return [(json.loads(row["data_json"]), row["at"]) for row in await cur.fetchall()]
+
+    # -- blacklist ----------------------------------------------------------
+
+    async def blacklist(self) -> dict[str, dict[str, Any]]:
+        async with self.conn.execute("SELECT * FROM blacklist") as cur:
+            return {row["tag"]: dict(row) for row in await cur.fetchall()}
+
+    async def blacklist_add(self, tag: str, name: str, reason: str, by: int, at: float) -> None:
+        await self.conn.execute(
+            "INSERT OR REPLACE INTO blacklist (tag, name, reason, added_by, added_at) VALUES (?, ?, ?, ?, ?)",
+            (tag, name, reason, by, at))
+        await self.conn.commit()
+
+    async def blacklist_remove(self, tag: str) -> bool:
+        cur = await self.conn.execute("DELETE FROM blacklist WHERE tag = ?", (tag,))
+        await self.conn.commit()
+        return cur.rowcount > 0
 
     async def first_trophy_day(self) -> str | None:
         async with self.conn.execute("SELECT MIN(day) FROM member_trophies") as cur:

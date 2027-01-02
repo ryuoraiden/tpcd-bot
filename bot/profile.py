@@ -22,6 +22,7 @@ class Brawler:
     trophies: int
     best: int
     prestige: int
+    power: int = 11
 
     @property
     def to_prestige(self) -> int:
@@ -123,7 +124,8 @@ def read_stats(tag: str, p: Mapping[str, Any], game: Iterable[Mapping[str, Any]]
         hours=round(float(p.get("playedHours") or 0)),
         brawlers=tuple(sorted(
             (Brawler(b["id"], brawler_name(b.get("name") or "?"), b.get("trophies") or 0,
-                     max(b.get("highestTrophies") or 0, b.get("trophies") or 0), b.get("prestigeLevel") or 0)
+                     max(b.get("highestTrophies") or 0, b.get("trophies") or 0), b.get("prestigeLevel") or 0,
+                     b.get("power") or 1)
              for b in raw), key=lambda b: (-b.trophies, -b.best, b.name))),
         collection=_collection(raw, game),
     )

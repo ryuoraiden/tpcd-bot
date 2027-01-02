@@ -105,6 +105,14 @@ All gated to Captain / 1st Commander / Manager (or anyone with Manage Server), r
 | `/clublogs stop [club]` | Staff: stop logging one club, or all of them |
 | `/clublogs show` | Staff: where each club's changes go |
 | `/club progress <club> [period]` | Staff: trophies each member gained today, this week or this month (only you see it) |
+| `/club inactive [days] [club]` | Staff: members whose trophies haven't moved for that many days (default 5) |
+| `/club unlinked [club]` | Staff: how many members of each club have no linked Discord account. Pick a club for the names |
+| `/club history <player>` | Staff: when a player joined, left or got promoted in our clubs |
+| `/blacklist add <tag> <reason>` / `remove <tag>` / `list` | Staff: players who shouldn't be in the clubs |
+| `/blacklist alerts [channel] [role]` | Staff: where to post when a listed player joins a club or links an account, and who to ping. No channel turns it off |
+| `/highlights milestones [channel]` | Staff: congratulate members on every 10,000 trophies from 50,000 on, and the first time they reach Legendary, Masters or Pro. Off until set |
+| `/highlights winners [channel]` | Staff: every Monday, a podium of the week's biggest trophy pushes. Off until set |
+| `/highlights preview` | Staff: see the Monday post with this week's numbers (only you see it) |
 
 Club data comes from the [BrawlTools API](https://brawltools.net/docs). It works without a key (clubs checked every 30 minutes), but a free one in `BRAWLTOOLS_API_KEY` checks every 10 minutes and keeps ranked tiers fresher. Game icons in `bot/data/assets/emojis` belong to Supercell and are used under its [Fan Content Policy](https://supercell.com/en/fan-content-policy/); this project is not affiliated with Supercell.
 
@@ -131,6 +139,20 @@ The trophy role follows current trophies and the ranked role the best rank ever 
 |---|---|
 | `/me` | Your stats as an image: trophies, ranked, progress, wins, unlocks and top brawlers. The menu switches to brawlers, recent battles and seasons, and between your linked accounts |
 | `/stats [member] [tag]` | The same for another member or any player tag |
+| `/compare [member] [other] [tag]` | Two players side by side as an image. With one member or tag, the other one is you |
+
+### Playing together
+
+| Command | What it does |
+|---|---|
+| `/build <brawler>` | The best build for a brawler, with how good it is in each mode |
+| `/events` | Maps now and next with the best brawlers on each. The menu opens a map with its picture and full win rates |
+| `/play [goal]` | Which of your own Power 9+ brawlers to play on today's maps, by win rate or to reach the next prestige |
+| `/team <mode> [spots] [note] [room] [ping]` | Look for teammates in the Brawl Stars chat. People join with a button, and the room link shows once the team is full. Closes after 2 hours |
+
+`/team` can ping the LFTeammates role once every 12 hours per member. Notes can't contain links, and the room has to be a real Brawl Stars invite.
+
+### About the stats
 
 Whoever ran the command changes the message with the menu; anyone else who uses it gets a private copy. Today and this week count from the same midnight records as `/club progress`. Season history uses a separate BrawlTools allowance (200 requests a day, one or two per player) and is left out when that runs low.
 

@@ -228,7 +228,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.bot = SimpleNamespace(
             db=self.db, get_cog=lambda name: {"ClubOverview": clubs, "Verification": self.cog}.get(name),
             get_guild=lambda gid: self.guild, get_channel=self.guild.get_channel,
-            add_dynamic_items=lambda *a: None,
+            add_dynamic_items=lambda *a: None, dispatch=mock.Mock(),
         )
         self.cog = Verification(self.bot)
         await self.cog.cog_load()

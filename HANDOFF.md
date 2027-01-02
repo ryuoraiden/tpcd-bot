@@ -117,10 +117,20 @@ The BrawlTools Discord bot shut down in December 2026. Their API stays up. The b
 1. [x] Club overview
 2. [x] Club logs
 3. [x] Verification
-4. [ ] Blacklist: alert staff when a listed player joins a club (needs club logs)
+4. [x] Blacklist (`/blacklist`), alerts need a channel first
 5. [x] Player stats (`/me`, `/stats`), the most used BrawlTools command in TPCD by far
+6. [x] Best build, events, leaderboards, team search
 
 How often TPCD used each BrawlTools command (slash commands, September 2025 to December 2026): me 293 (59 people), leaderboard 63, best build 53, club 42, everything else under 10.
+
+### The feature batch (2027-01-02)
+
+- **Builds, events, what to play:** `bot/meta.py` (pure), `bot/cogs/meta.py`. `/events` is cached 5 minutes, a build picture 12 hours (it's a heavy request, 200/day). The pictures credit uWarriors, so leave them as they are. Win rates come as two lists of 10 per map, high and low trophies; `/play` looks a brawler up in the list that fits its trophies (1,000+ is high) and then in the other.
+- **Compare:** `bot/compare_card.py`. `/compare` and `/play` load players with `Profile.quick`, which needs no heavy requests. Use that for anything that doesn't show battles or seasons.
+- **Team finder:** `bot/cogs/teams.py`, posts in #bs-chat and pings LFTeammates (members can't mention that role themselves). Open posts are in `kv` under `teams`, last pings under `team_pings`. AutoMod doesn't check what a bot posts, which is why notes refuse links. Leaving and joining again pings nobody.
+- **Highlights:** `bot/cogs/highlights.py`, both posts off until staff pick a channel (`kv` `highlights`). `milestones_reached` keeps everyone's best, so nothing is posted twice. Nobody is congratulated before their profile was read once, because only the profile knows their old records. The Monday post uses `member_trophies` from Monday to Monday, same as the club logs, and the podium from `winners_card.py`.
+- **Blacklist:** table `blacklist`, `bot/cogs/blacklist.py`. Listens to `club_changes` and to `account_linked`, which the verification cog dispatches for every new link (not for `/verification import`).
+- **Club tools:** `/club inactive`, `unlinked` and `history` in `bot/cogs/club_tools.py`, from stored data only. The commands sit in the club overview cog because it owns `/club`. Inactive means the trophies didn't change between the midnight records; someone who only plays ranked looks inactive too.
 
 ### Brawl Stars leaderboards (2027-01-02)
 
