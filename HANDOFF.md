@@ -118,6 +118,17 @@ The BrawlTools Discord bot shut down in December 2026. Their API stays up. The b
 2. [x] Club logs
 3. [x] Verification
 4. [ ] Blacklist: alert staff when a listed player joins a club (needs club logs)
+5. [x] Player stats (`/me`, `/stats`), the most used BrawlTools command in TPCD by far
+
+How often TPCD used each BrawlTools command (slash commands, September 2025 to December 2026): me 293 (59 people), leaderboard 63, best build 53, club 42, everything else under 10.
+
+### Player stats (2027-01-02)
+
+- `bot/profile.py` (pure: reads the API's player, battle log and season data), `bot/profile_card.py` (Pillow: the card and the season chart), `bot/cogs/profile.py`. Nothing is stored; a loaded profile is reused for 90 s, finished seasons for 3 h, pictures until restart.
+- Requests per new profile: player + battle log (normal allowance), seasons (heavy, 200/day, one a second) and `/push` (heavy) only when we have no midnight record of our own, so mostly for people outside our clubs. `BrawlToolsClient` keeps the last 5 heavy ones unused and retries once on a 429. Each member can load 12 new profiles per 10 minutes.
+- This season = trophies now minus `trophyEnd` of the last finished season, which is what the BrawlTools bot showed. A brawler gains a prestige level every 1,000 trophies (checked against the game's own totals).
+- Left out on purpose: BrawlTools' "cost to max" (theirs showed -9,000 coins) and `seasonHighestTrophies`, which is far below the current trophies and doesn't seem to be updated.
+- Menus are `DynamicItem` selects (`tpcd:me:<owner>:<tag>`, `tpcd:meacc:<owner>:<page>`), so they keep working after a restart.
 
 ### Club Member sync (2026-07-19)
 

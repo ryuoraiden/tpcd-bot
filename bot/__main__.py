@@ -33,6 +33,7 @@ COGS = [
     "bot.cogs.club_logs",
     "bot.cogs.levels",
     "bot.cogs.verification",
+    "bot.cogs.profile",
 ]
 
 

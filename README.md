@@ -125,6 +125,15 @@ Club data comes from the [BrawlTools API](https://brawltools.net/docs). It works
 
 The trophy role follows current trophies and the ranked role the best rank ever reached. Automatic updates keep a nickname someone chose themselves and only correct its club prefix; `/verify` and `/update` set it to the in-game name. The bot can't rename the server owner or anyone whose role is above its own.
 
+### Player stats
+
+| Command | What it does |
+|---|---|
+| `/me` | Your stats as an image: trophies, ranked, progress, wins, unlocks and top brawlers. The menu switches to brawlers, recent battles and seasons, and between your linked accounts |
+| `/stats [member] [tag]` | The same for another member or any player tag |
+
+Whoever ran the command changes the message with the menu; anyone else who uses it gets a private copy. Today and this week count from the same midnight records as `/club progress`. Season history uses a separate BrawlTools allowance (200 requests a day, one or two per player) and is left out when that runs low.
+
 ### Level commands
 
 | Command | What it does |
