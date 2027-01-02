@@ -122,6 +122,12 @@ The BrawlTools Discord bot shut down in December 2026. Their API stays up. The b
 
 How often TPCD used each BrawlTools command (slash commands, September 2025 to December 2026): me 293 (59 people), leaderboard 63, best build 53, club 42, everything else under 10.
 
+### Brawl Stars leaderboards (2027-01-02)
+
+- `bot/boards.py` (pure), `bot/cogs/boards.py` (view, paging, menu). The commands are in the levels cog because it owns the `/leaderboard` group, and only call `Boards.show`.
+- No API requests: trophies come from the club snapshots, pushes from `member_trophies` (same start as `/club progress`), ranks from `player_ranked`. That table now has an `elo` column, filled by the same ranked refresh; ranks saved without it are read again in the first refresh after the update.
+- Only members of the seven clubs are ranked, linked or not. Names link to BrawlTools; the viewer's own linked accounts are marked "(you)".
+
 ### Player stats (2027-01-02)
 
 - `bot/profile.py` (pure: reads the API's player, battle log and season data), `bot/profile_card.py` (Pillow: the card and the season chart), `bot/cogs/profile.py`. Nothing is stored; a loaded profile is reused for 90 s, finished seasons for 3 h, pictures until restart.

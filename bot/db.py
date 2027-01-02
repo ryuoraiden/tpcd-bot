@@ -197,6 +197,7 @@ MIGRATIONS = [
     "ALTER TABLE participants ADD COLUMN is_captain INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE matches ADD COLUMN score TEXT",
     "ALTER TABLE sticky_messages ADD COLUMN image_file TEXT",
+    "ALTER TABLE player_ranked ADD COLUMN elo INTEGER",
 ]
 
 # matches.p1_user_id / p2_user_id / winner_user_id hold an "entrant" id:
@@ -271,18 +272,24 @@ class Database:
                 for row in await cur.fetchall()
             }
 
-    async def save_player_ranked(self, tag: str, ranked: int | None, fetched_at: float) -> None:
+    async def save_player_ranked(self, tag: str, ranked: int | None, fetched_at: float,
+                                 elo: int | None = None) -> None:
         await self.conn.execute(
-            "INSERT INTO player_ranked (tag, ranked, fetched_at) VALUES (?, ?, ?) "
+            "INSERT INTO player_ranked (tag, ranked, fetched_at, elo) VALUES (?, ?, ?, ?) "
             "ON CONFLICT(tag) DO UPDATE SET ranked = excluded.ranked, "
-            "fetched_at = excluded.fetched_at",
-            (tag, ranked, fetched_at),
+            "fetched_at = excluded.fetched_at, elo = excluded.elo",
+            (tag, ranked, fetched_at, elo),
         )
         await self.conn.commit()
 
     async def player_ranked(self) -> dict[str, tuple[int | None, float]]:
         async with self.conn.execute("SELECT * FROM player_ranked") as cur:
             return {row["tag"]: (row["ranked"], row["fetched_at"]) for row in await cur.fetchall()}
+
+    async def player_elo(self) -> dict[str, int]:
+        """Ranked points, for everyone whose points were saved (older rows have none)."""
+        async with self.conn.execute("SELECT tag, elo FROM player_ranked WHERE elo IS NOT NULL") as cur:
+            return {row["tag"]: row["elo"] for row in await cur.fetchall()}
 
     async def add_club_events(self, events: list[tuple[dict[str, Any], float]]) -> None:
         """(event, time) pairs; each event is a dict with at least club, kind and player."""

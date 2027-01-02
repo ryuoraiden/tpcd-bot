@@ -25,7 +25,7 @@ from discord.ext import commands, tasks
 
 from ..accounts import without_club
 from ..checks import staff_only
-from ..clubs import day_start, period_start, report_day
+from ..clubs import PERIODS, day_start, period_start, report_day
 from ..config import config
 from ..levels import (
     COOLDOWN,
@@ -460,7 +460,7 @@ class Levels(commands.Cog):
         image = await asyncio.to_thread(render_rank_card, card)
         await interaction.followup.send(file=discord.File(image, filename="rank.png"))
 
-    leaderboard = app_commands.Group(name="leaderboard", description="Server XP rankings", guild_only=True)
+    leaderboard = app_commands.Group(name="leaderboard", description="Server XP and Brawl Stars rankings", guild_only=True)
 
     @leaderboard.command(name="normal", description="Everyone ranked by total XP")
     @app_commands.describe(page="Page to open (10 members per page)")
@@ -477,6 +477,29 @@ class Levels(commands.Cog):
         board = await self.board(interaction.guild, "weekly_xp")
         view = self.leaderboard_view(interaction.guild, board, interaction.user, (page or 1) - 1, weekly=True)
         await interaction.response.send_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+
+    # The Brawl Stars boards live in the boards cog; a group can't be split over two cogs.
+
+    @leaderboard.command(name="trophies", description="Brawl Stars: most trophies across the TPCD clubs")
+    @app_commands.describe(page="Page to open (10 members per page)")
+    async def leaderboard_trophies(self, interaction: discord.Interaction,
+                                   page: app_commands.Range[int, 1, 1000] | None = None) -> None:
+        await self.bot.get_cog("Boards").show(interaction, "trophies", (page or 1) - 1)
+
+    @leaderboard.command(name="ranked", description="Brawl Stars: highest ranked across the TPCD clubs")
+    @app_commands.describe(page="Page to open (10 members per page)")
+    async def leaderboard_ranked(self, interaction: discord.Interaction,
+                                 page: app_commands.Range[int, 1, 1000] | None = None) -> None:
+        await self.bot.get_cog("Boards").show(interaction, "ranked", (page or 1) - 1)
+
+    @leaderboard.command(name="push", description="Brawl Stars: most trophies gained across the TPCD clubs")
+    @app_commands.describe(period="How far back to count (default: this week)",
+                           page="Page to open (10 members per page)")
+    @app_commands.choices(period=[app_commands.Choice(name=text.capitalize(), value=key)
+                                  for key, text in PERIODS.items()])
+    async def leaderboard_push(self, interaction: discord.Interaction, period: str = "week",
+                               page: app_commands.Range[int, 1, 1000] | None = None) -> None:
+        await self.bot.get_cog("Boards").show(interaction, period, (page or 1) - 1)
 
     xp = app_commands.Group(name="xp", description="Manage chat XP", guild_only=True)
 

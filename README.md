@@ -141,6 +141,8 @@ Whoever ran the command changes the message with the menu; anyone else who uses 
 | `/rank [member]` | Level card: level, XP, server rank, weekly rank and weekly XP |
 | `/leaderboard normal [page]` | Everyone ranked by XP, 10 a page. Buttons flip pages or jump to you; anyone else who clicks gets their own copy |
 | `/leaderboard weekly [page]` | Everyone ranked by XP earned this week |
+| `/leaderboard trophies` / `ranked` `[page]` | Brawl Stars: all seven clubs in one ranking, by trophies or by rank |
+| `/leaderboard push [period] [page]` | Brawl Stars: most trophies gained today, this week (default) or this month. A menu under each board switches to the others |
 | `/xp import` | Staff: copy everyone's XP from AmariBot's leaderboard. Replaces what's stored for those members |
 | `/xp winners` | Staff: preview the weekly winners post with the current numbers |
 | `/xp weekly <on> [channel]` | Staff: turn the Monday winners post on or off, or move it. The board resets either way |

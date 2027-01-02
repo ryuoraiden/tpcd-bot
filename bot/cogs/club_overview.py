@@ -397,6 +397,7 @@ class ClubOverview(commands.Cog):
         self.api: BrawlToolsClient | None = None
         self._snapshots: dict[str, tuple[dict, float]] = {}
         self._ranked: dict[str, tuple[int | None, float]] = {}
+        self._elo: dict[str, int] = {}
         # Full profiles from the ranked refresh, for the verification cog to use up.
         self.profiles: dict[str, dict] = {}
         # Posting and the background edit must not touch the message together.
@@ -405,6 +406,7 @@ class ClubOverview(commands.Cog):
     async def cog_load(self) -> None:
         self._snapshots = await self.bot.db.club_snapshots()
         self._ranked = await self.bot.db.player_ranked()
+        self._elo = await self.bot.db.player_elo()
         self.api = BrawlToolsClient(config.brawltools_api_key)
         self.bot.add_view(OverviewView(self))  # keeps the roster menu alive across restarts
         self.refresh.start()
@@ -418,6 +420,9 @@ class ClubOverview(commands.Cog):
 
     def ranked_map(self) -> dict[str, int | None]:
         return {tag: ranked for tag, (ranked, _) in self._ranked.items()}
+
+    def elo_map(self) -> dict[str, int]:
+        return self._elo
 
     def fetched_at(self, tag: str) -> float:
         return self._snapshots[tag][1]
@@ -581,9 +586,10 @@ class ClubOverview(commands.Cog):
         now = time.time()
         self.profiles.clear()
         tags = [m["tag"] for data, _ in self._snapshots.values() for m in data["members"]]
-        missing = [t for t in tags if t not in self._ranked]
+        # A rank saved before points were kept counts as missing too.
+        missing = [t for t in tags if t not in self._ranked or (self._ranked[t][0] and t not in self._elo)]
         stale = sorted(
-            (t for t in tags if t in self._ranked and now - self._ranked[t][1] > RANKED_MAX_AGE),
+            (t for t in set(tags) - set(missing) if now - self._ranked[t][1] > RANKED_MAX_AGE),
             key=lambda t: self._ranked[t][1],
         )
         budget = ranked_budget(
@@ -598,19 +604,19 @@ class ClubOverview(commands.Cog):
         for tag in (missing + stale)[:budget]:
             try:
                 profile = await self.api.player(tag)
-                ranked = profile.get("ranked")
+                ranked, elo = profile.get("ranked"), profile.get("rankedPoints") or 0
                 self.profiles[tag] = profile
             except ApiError as e:
                 if e.status == 404:
-                    ranked = None  # remember it, so it isn't retried every cycle
+                    ranked, elo = None, 0  # remember it, so it isn't retried every cycle
                 else:
                     log.warning("Ranked refresh: %s", e)
                     failures += 1
                     if e.status == 429 or failures >= 3:
                         break
                     continue
-            self._ranked[tag] = (ranked, time.time())
-            await self.bot.db.save_player_ranked(tag, *self._ranked[tag])
+            self._ranked[tag], self._elo[tag] = (ranked, time.time()), elo
+            await self.bot.db.save_player_ranked(tag, *self._ranked[tag], elo)
             done += 1
         if done:
             log.info("Ranked refresh: %d players updated", done)

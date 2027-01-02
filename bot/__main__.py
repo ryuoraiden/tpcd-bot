@@ -34,6 +34,7 @@ COGS = [
     "bot.cogs.levels",
     "bot.cogs.verification",
     "bot.cogs.profile",
+    "bot.cogs.boards",
 ]
 
 
